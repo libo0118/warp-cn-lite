@@ -152,8 +152,9 @@ fn main() -> Result<()> {
             app_target_dir(&cargo_full_profile).expect("Could not get app target directory");
         copy_windows_assets(&target_dir);
 
-        #[cfg(windows)]
-        embed_resource_file(&target_dir);
+        if cfg!(windows) || env::var_os("WARP_RC").is_some_and(|v| !v.is_empty()) {
+            embed_resource_file(&target_dir);
+        }
     }
 
     if target_family == "wasm" {
@@ -627,7 +628,6 @@ fn copy_windows_assets(target_dir: &Path) {
         .expect("Could not copy platform OpenConsole.exe");
 }
 
-#[cfg(windows)]
 fn embed_resource_file(target_dir: &Path) {
     use std::io::Write;
 
@@ -702,11 +702,17 @@ END
     // `/C 65001` makes it read the UTF-8 `resource.rc` (which contains `©`).
     if let Some(rc_exe) = env::var_os("WARP_RC").filter(|v| !v.is_empty()) {
         let res_path = target_dir.join("resource.res");
-        let status = Command::new(&rc_exe)
-            .current_dir(target_dir)
+        let mut cmd = Command::new(&rc_exe);
+        cmd.current_dir(target_dir)
             .arg("/nologo")
             .arg("/C")
-            .arg("65001")
+            .arg("65001");
+        if let Ok(inc) = env::var("INCLUDE") {
+            for dir in inc.split(|c| c == ';' || c == ':').filter(|d| !d.is_empty()) {
+                cmd.arg("/I").arg(dir);
+            }
+        }
+        let status = cmd
             .arg("/fo")
             .arg(&res_path)
             .arg(&resource_file_path)
@@ -721,17 +727,20 @@ END
         return;
     }
 
-    // Obtain MSVC environment so that the rc compiler can find the right headers.
-    // https://github.com/nabijaczleweli/rust-embed-resource/issues/11#issuecomment-603655972
-    let target = env::var("TARGET").unwrap();
-    if let Some(tool) = cc::windows_registry::find_tool(target.as_str(), "cl.exe") {
-        for (key, value) in tool.env() {
-            unsafe {
-                env::set_var(key, value);
+    #[cfg(windows)]
+    {
+        // Obtain MSVC environment so that the rc compiler can find the right headers.
+        // https://github.com/nabijaczleweli/rust-embed-resource/issues/11#issuecomment-603655972
+        let target = env::var("TARGET").unwrap();
+        if let Some(tool) = cc::windows_registry::find_tool(target.as_str(), "cl.exe") {
+            for (key, value) in tool.env() {
+                unsafe {
+                    env::set_var(key, value);
+                }
             }
         }
+        embed_resource::compile(resource_file_path, embed_resource::NONE)
+            .manifest_required()
+            .unwrap_or_else(|err| panic!("Unable to embed resource file: {err:#}"));
     }
-    embed_resource::compile(resource_file_path, embed_resource::NONE)
-        .manifest_required()
-        .unwrap_or_else(|err| panic!("Unable to embed resource file: {err:#}"));
 }

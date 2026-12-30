@@ -2688,6 +2688,8 @@ pub(crate) fn initialize_app(
         });
     }
     }
+    #[cfg(not(feature = "warp_platform"))]
+    ctx.add_singleton_model(|_| ai::agent_tips::AITipModel::<ai::AgentTip>::new(vec![]));
 
     timer.mark_interval_end("SINGLETON_MODELS_REGISTERED");
 
