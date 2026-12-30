@@ -1,0 +1,163 @@
+name: Upstream Sync
+
+# 每周一 01:17 UTC（Asia/Shanghai 09:17）自动从 warpdotdev/warp 拉取并尝试合并；也可在 Actions 页面手动触发。
+# cron 故意错开整点：GitHub 官方文档指出整点（分钟=0）是 schedule 高负载时段，常被延迟 5–30 分钟。
+# 干净合并 → i18n-lint → 自动开 PR；冲突 → 把 sync/<date> 分支推上去 + 开 issue。
+on:
+  schedule:
+    - cron: '17 1 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+# 同步任务串行执行（不取消进行中的，避免半 push 状态）。
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      status: ${{ steps.merge.outputs.status }}
+      sync_branch: ${{ steps.merge.outputs.sync_branch }}
+      conflict_count: ${{ steps.merge.outputs.conflict_count }}
+      conflicts: ${{ steps.merge.outputs.conflicts }}
+
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v7.0.0
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "warp-cn-sync[bot]"
+          git config user.email "warp-cn-sync@users.noreply.github.com"
+          git config rerere.enabled true
+          git config rerere.autoupdate true
+
+      # 跨 workflow run 持久化 .git/rr-cache/，让上次解过的同 hunk 冲突自动 replay。
+      # restore-keys 兜底：cache miss 时拉最新 rerere-cache- 前缀的快照。
+      - name: Restore rerere cache
+        uses: actions/cache@v6
+        with:
+          path: .git/rr-cache
+          key: rerere-cache-${{ github.run_id }}
+          restore-keys: |
+            rerere-cache-
+
+      - name: Install i18n-aware merge driver
+        run: ./script/install-merge-driver
+
+      - name: Try merge upstream
+        id: merge
+        run: ./script/sync-upstream
+        continue-on-error: true
+
+      # The merge step is continue-on-error so a conflict (exit 2) can route to
+      # open-issue via outputs. But an unexpected failure (status=error or no status
+      # emitted at all) must not pass silently — without this the run goes green and
+      # every downstream job skips. Fail loudly unless the sync is clean or a real
+      # conflict.
+      - name: Fail on unexpected sync error
+        if: steps.merge.outputs.status != 'clean' && steps.merge.outputs.status != 'conflict'
+        run: |
+          echo "::error::upstream sync failed unexpectedly (status='${{ steps.merge.outputs.status }}', merge outcome='${{ steps.merge.outcome }}')"
+          exit 1
+
+      - name: Push sync branch
+        if: steps.merge.outputs.sync_branch != ''
+        run: git push --force-with-lease origin "${{ steps.merge.outputs.sync_branch }}"
+
+  i18n-lint:
+    needs: sync
+    if: needs.sync.outputs.status == 'clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.0
+        with:
+          ref: ${{ needs.sync.outputs.sync_branch }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: i18n-lint-sync
+          # sync 分支只读缓存，避免每周更新缓存增加成本
+          save-if: false
+
+      - name: Run i18n-lint
+        run: cargo xtask check-i18n
+
+  open-pr:
+    needs: [sync, i18n-lint]
+    if: needs.sync.outputs.status == 'clean' && success()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Create PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr create \
+            --base master \
+            --head "${{ needs.sync.outputs.sync_branch }}" \
+            --title "chore(sync): merge upstream/master ($(date -u +%Y-%m-%d))" \
+            --label "upstream-sync" \
+            --body $'Automated upstream sync.\n\nMerge produced no conflicts and `cargo xtask check-i18n` passed.\nReview the diff and merge if it looks good.'
+
+  open-issue:
+    needs: sync
+    # Defense-in-depth: the sync script already routes a fully rerere-resolved
+    # merge (conflict_count == 0) to the clean/open-pr path, but guard here too so
+    # no code path can ever file a bogus "0 file(s)" conflict issue.
+    if: needs.sync.outputs.status == 'conflict' && needs.sync.outputs.conflict_count != '0'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open conflict issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.sync.outputs.sync_branch }}
+          COUNT: ${{ needs.sync.outputs.conflict_count }}
+          FILES: ${{ needs.sync.outputs.conflicts }}
+        run: |
+          # Ensure labels exist (idempotent; ignore errors).
+          gh label create upstream-sync --repo "$REPO" --color 0e8a16 --force 2>/dev/null || true
+          gh label create conflict --repo "$REPO" --color d93f0b --force 2>/dev/null || true
+          gh issue create \
+            --repo "$REPO" \
+            --title "Upstream sync conflict: ${COUNT} file(s) ($(date -u +%Y-%m-%d))" \
+            --label "upstream-sync,conflict" \
+            --body "$(cat <<EOF
+          Automated upstream sync hit conflicts on branch \`${BRANCH}\`.
+
+          **Conflict files (${COUNT})**:
+          \`\`\`
+          ${FILES}
+          \`\`\`
+
+          **Resolve locally**:
+          \`\`\`bash
+          git fetch origin ${BRANCH}
+          git checkout ${BRANCH}
+          # Drop the WIP commit so you resolve from the merge state:
+          git reset --soft HEAD~1
+          # Resolve conflicts, then:
+          git commit --no-edit
+          git push --force-with-lease
+          gh pr create --base master --head ${BRANCH} --label upstream-sync
+          \`\`\`
+
+          \`git rerere\` will record any resolutions you make and replay them on
+          subsequent syncs.
+          EOF
+          )"
