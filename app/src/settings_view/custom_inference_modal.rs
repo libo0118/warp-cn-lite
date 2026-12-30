@@ -75,6 +75,11 @@ pub enum CustomEndpointModalAction {
     Save,
     AddModel,
     FetchModels,
+    ToggleFetchedModel(usize),
+    SelectAllFetchedModels,
+    ClearFetchedModels,
+    ConfirmFetchedModels,
+    CloseFetchedModelPicker,
     RemoveModel(usize),
     RemoveEndpoint,
     SetSchema(CustomEndpointSchema),
@@ -85,6 +90,25 @@ struct ModelRow {
     alias_editor: ViewHandle<EditorView>,
     remove_mouse_state: MouseStateHandle,
     config_key: Option<String>,
+}
+
+struct FetchedModelItem {
+    id: String,
+    alias: Option<String>,
+    selected: bool,
+    already_added: bool,
+    checkbox_mouse_state: MouseStateHandle,
+    row_mouse_state: MouseStateHandle,
+}
+
+struct FetchedModelPickerState {
+    items: Vec<FetchedModelItem>,
+    search_editor: ViewHandle<EditorView>,
+    scroll_state: ClippedScrollStateHandle,
+    select_all_mouse_state: MouseStateHandle,
+    clear_all_mouse_state: MouseStateHandle,
+    back_mouse_state: MouseStateHandle,
+    confirm_mouse_state: MouseStateHandle,
 }
 
 pub struct CustomEndpointModal {
@@ -100,6 +124,7 @@ pub struct CustomEndpointModal {
     fetch_models_button_mouse_state: MouseStateHandle,
     is_fetching_models: bool,
     fetch_models_status: Option<(bool, String)>,
+    fetched_model_picker: Option<FetchedModelPickerState>,
     remove_endpoint_button: ViewHandle<ActionButton>,
     editing_index: Option<usize>,
     url_has_error: bool,
@@ -283,6 +308,7 @@ impl CustomEndpointModal {
             fetch_models_button_mouse_state: Default::default(),
             is_fetching_models: false,
             fetch_models_status: None,
+            fetched_model_picker: None,
             remove_endpoint_button,
             editing_index,
             url_has_error,
@@ -356,6 +382,7 @@ impl CustomEndpointModal {
         self.scroll_state = Default::default();
         self.is_fetching_models = false;
         self.fetch_models_status = None;
+        self.fetched_model_picker = None;
         self.endpoint_name_editor.update(ctx, |editor, ctx| {
             editor.set_buffer_text(endpoint.map(|e| e.name.as_str()).unwrap_or(""), ctx);
         });
@@ -424,6 +451,7 @@ impl CustomEndpointModal {
     pub fn on_close(&mut self, ctx: &mut ViewContext<Self>) {
         self.is_fetching_models = false;
         self.fetch_models_status = None;
+        self.fetched_model_picker = None;
         self.endpoint_name_editor.update(ctx, |editor, ctx| {
             editor.clear_buffer_and_reset_undo_stack(ctx);
         });
@@ -605,71 +633,448 @@ impl CustomEndpointModal {
         self.is_fetching_models = false;
         match result {
             Ok(models) => {
-                let mut existing: std::collections::HashSet<String> = self
+                let existing: std::collections::HashSet<String> = self
                     .model_rows
                     .iter()
                     .map(|r| r.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
 
-                // Drop empty placeholder rows before inserting fetched models.
-                self.model_rows.retain(|r| {
-                    !r.name_editor
-                        .as_ref(ctx)
-                        .buffer_text(ctx)
-                        .trim()
-                        .is_empty()
-                });
-
                 let font_family = Appearance::as_ref(ctx).ui_font_family();
                 let text_colors = crate::settings_view::editor_text_colors(Appearance::as_ref(ctx));
-                let mut added = 0usize;
-                for (id, alias) in &models {
-                    if existing.insert(id.clone()) {
-                        let row = Self::create_model_row(
-                            Some(id.as_str()),
-                            alias.as_deref(),
-                            None,
-                            font_family,
-                            &text_colors,
-                            ctx,
-                        );
-                        let name_editor = row.name_editor.clone();
-                        ctx.subscribe_to_view(&name_editor, |me, editor, event, ctx| {
-                            me.handle_model_editor_event(&editor, event, ctx);
-                        });
-                        let alias_editor = row.alias_editor.clone();
-                        ctx.subscribe_to_view(&alias_editor, |me, editor, event, ctx| {
-                            me.handle_model_editor_event(&editor, event, ctx);
-                        });
-                        self.model_rows.push(row);
-                        added += 1;
+                let search_editor = ctx.add_typed_action_view(move |ctx| {
+                    let options = SingleLineEditorOptions {
+                        text: TextOptions {
+                            font_family_override: Some(font_family),
+                            text_colors_override: Some(text_colors),
+                            ..Default::default()
+                        },
+                        propagate_and_no_op_vertical_navigation_keys:
+                            PropagateAndNoOpNavigationKeys::Always,
+                        ..Default::default()
+                    };
+                    let mut editor = EditorView::single_line(options, ctx);
+                    editor.set_placeholder_text("搜索模型名（如 claude / gpt / gemini）...", ctx);
+                    editor
+                });
+                ctx.subscribe_to_view(&search_editor, |me, _, event, ctx| match event {
+                    EditorEvent::Edited(_) => {
+                        if let Some(picker) = &me.fetched_model_picker {
+                            picker.scroll_state.scroll_to(Pixels::zero());
+                        }
+                        ctx.notify();
                     }
-                }
-                if self.model_rows.is_empty() {
-                    self.model_rows.push(Self::create_model_row(
-                        None,
-                        None,
-                        None,
-                        font_family,
-                        &text_colors,
-                        ctx,
-                    ));
-                }
-                self.fetch_models_status = Some((
-                    false,
-                    format!(
-                        "已获取 {} 个模型（新增 {} 个），可删除不需要的行后点击保存",
-                        models.len(),
-                        added
-                    ),
-                ));
+                    EditorEvent::Escape => {
+                        me.fetched_model_picker = None;
+                        ctx.notify();
+                    }
+                    _ => {}
+                });
+
+                let items: Vec<FetchedModelItem> = models
+                    .into_iter()
+                    .map(|(id, alias)| {
+                        let already_added = existing.contains(&id);
+                        FetchedModelItem {
+                            id,
+                            alias,
+                            selected: false,
+                            already_added,
+                            checkbox_mouse_state: Default::default(),
+                            row_mouse_state: Default::default(),
+                        }
+                    })
+                    .collect();
+
+                let focus_handle = search_editor.clone();
+                self.fetched_model_picker = Some(FetchedModelPickerState {
+                    items,
+                    search_editor,
+                    scroll_state: Default::default(),
+                    select_all_mouse_state: Default::default(),
+                    clear_all_mouse_state: Default::default(),
+                    back_mouse_state: Default::default(),
+                    confirm_mouse_state: Default::default(),
+                });
+                self.fetch_models_status = None;
+                ctx.focus(&focus_handle);
             }
             Err(err) => {
                 self.fetch_models_status = Some((true, format!("获取失败: {err}")));
             }
         }
         ctx.notify();
+    }
+
+    fn filtered_fetched_model_indices(
+        picker: &FetchedModelPickerState,
+        app: &AppContext,
+    ) -> Vec<usize> {
+        let query = picker
+            .search_editor
+            .as_ref(app)
+            .buffer_text(app)
+            .trim()
+            .to_lowercase();
+        picker
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                if query.is_empty() {
+                    return true;
+                }
+                item.id.to_lowercase().contains(&query)
+                    || item
+                        .alias
+                        .as_deref()
+                        .is_some_and(|a| a.to_lowercase().contains(&query))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn toggle_fetched_model(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        if let Some(picker) = &mut self.fetched_model_picker
+            && let Some(item) = picker.items.get_mut(index)
+            && !item.already_added
+        {
+            item.selected = !item.selected;
+            ctx.notify();
+        }
+    }
+
+    fn select_all_filtered_fetched_models(&mut self, ctx: &mut ViewContext<Self>) {
+        let indices = match &self.fetched_model_picker {
+            Some(picker) => Self::filtered_fetched_model_indices(picker, ctx),
+            None => return,
+        };
+        if let Some(picker) = &mut self.fetched_model_picker {
+            for idx in indices {
+                if let Some(item) = picker.items.get_mut(idx)
+                    && !item.already_added
+                {
+                    item.selected = true;
+                }
+            }
+            ctx.notify();
+        }
+    }
+
+    fn clear_fetched_models_selection(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(picker) = &mut self.fetched_model_picker {
+            for item in &mut picker.items {
+                item.selected = false;
+            }
+            ctx.notify();
+        }
+    }
+
+    fn confirm_fetched_models(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(picker) = self.fetched_model_picker.take() else {
+            return;
+        };
+        let chosen: Vec<(String, Option<String>)> = picker
+            .items
+            .into_iter()
+            .filter(|item| item.selected && !item.already_added)
+            .map(|item| (item.id, item.alias))
+            .collect();
+        if chosen.is_empty() {
+            ctx.notify();
+            return;
+        }
+
+        let mut existing: std::collections::HashSet<String> = self
+            .model_rows
+            .iter()
+            .map(|r| r.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        // Remove empty placeholder rows before appending selected models.
+        self.model_rows.retain(|r| {
+            !r.name_editor
+                .as_ref(ctx)
+                .buffer_text(ctx)
+                .trim()
+                .is_empty()
+        });
+
+        let font_family = Appearance::as_ref(ctx).ui_font_family();
+        let text_colors = crate::settings_view::editor_text_colors(Appearance::as_ref(ctx));
+        let mut added = 0usize;
+        for (id, alias) in chosen {
+            if existing.insert(id.clone()) {
+                let row = Self::create_model_row(
+                    Some(id.as_str()),
+                    alias.as_deref(),
+                    None,
+                    font_family,
+                    &text_colors,
+                    ctx,
+                );
+                let name_editor = row.name_editor.clone();
+                ctx.subscribe_to_view(&name_editor, |me, editor, event, ctx| {
+                    me.handle_model_editor_event(&editor, event, ctx);
+                });
+                let alias_editor = row.alias_editor.clone();
+                ctx.subscribe_to_view(&alias_editor, |me, editor, event, ctx| {
+                    me.handle_model_editor_event(&editor, event, ctx);
+                });
+                self.model_rows.push(row);
+                added += 1;
+            }
+        }
+        if self.model_rows.is_empty() {
+            self.model_rows.push(Self::create_model_row(
+                None,
+                None,
+                None,
+                font_family,
+                &text_colors,
+                ctx,
+            ));
+        }
+        self.fetch_models_status = Some((false, format!("已添加 {added} 个所选模型")));
+        self.scroll_state.scroll_to(Pixels::new(f32::MAX));
+        ctx.notify();
+    }
+
+    fn render_fetched_model_picker(
+        &self,
+        picker: &FetchedModelPickerState,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let font_family = appearance.ui_font_family();
+        let active_color = theme.active_ui_text_color().into();
+        let muted_color = theme.nonactive_ui_text_color().into();
+
+        let total_count = picker.items.len();
+        let selected_count = picker
+            .items
+            .iter()
+            .filter(|item| item.selected && !item.already_added)
+            .count();
+        let filtered_indices = Self::filtered_fetched_model_indices(picker, app);
+        let filtered_count = filtered_indices.len();
+
+        let small_btn_style = UiComponentStyles {
+            font_size: Some(12.),
+            padding: Some(Coords::uniform(4.).left(8.).right(8.)),
+            ..Default::default()
+        };
+        let action_btn_style = UiComponentStyles {
+            font_size: Some(14.),
+            padding: Some(Coords::uniform(8.).left(12.).right(12.)),
+            ..Default::default()
+        };
+
+        let header = Text::new(
+            format!("选择要添加的模型（已选 {selected_count} / 共 {total_count}）"),
+            font_family,
+            14.,
+        )
+        .with_color(active_color)
+        .finish();
+
+        let search_input = appearance
+            .ui_builder()
+            .text_input(picker.search_editor.clone())
+            .with_style(UiComponentStyles {
+                width: Some(INPUT_WIDTH),
+                ..Default::default()
+            })
+            .build()
+            .finish();
+
+        let select_all_btn = appearance
+            .ui_builder()
+            .button(
+                ButtonVariant::Secondary,
+                picker.select_all_mouse_state.clone(),
+            )
+            .with_text_label("全选当前".to_string())
+            .with_style(small_btn_style)
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(CustomEndpointModalAction::SelectAllFetchedModels);
+            })
+            .finish();
+
+        let clear_btn = appearance
+            .ui_builder()
+            .button(
+                ButtonVariant::Secondary,
+                picker.clear_all_mouse_state.clone(),
+            )
+            .with_text_label("清空已选".to_string())
+            .with_style(small_btn_style)
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(CustomEndpointModalAction::ClearFetchedModels);
+            })
+            .finish();
+
+        let toolbar = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.)
+            .with_child(select_all_btn)
+            .with_child(clear_btn)
+            .with_child(Expanded::new(1., Empty::new().finish()).finish())
+            .with_child(
+                Text::new(format!("匹配 {filtered_count} 项"), font_family, 12.)
+                    .with_color(muted_color)
+                    .finish(),
+            )
+            .finish();
+
+        let mut list_col = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if filtered_indices.is_empty() {
+            list_col.add_child(
+                Container::new(
+                    Text::new("没有匹配的模型", font_family, 13.)
+                        .with_color(muted_color)
+                        .finish(),
+                )
+                .with_padding_top(16.)
+                .with_padding_bottom(16.)
+                .finish(),
+            );
+        } else {
+            for idx in filtered_indices {
+                let item = &picker.items[idx];
+                let is_checked = item.selected || item.already_added;
+                let mut cb_builder = appearance
+                    .ui_builder()
+                    .checkbox(item.checkbox_mouse_state.clone(), None)
+                    .check(is_checked);
+                if item.already_added {
+                    cb_builder = cb_builder.disabled();
+                }
+                let checkbox = cb_builder
+                    .build()
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CustomEndpointModalAction::ToggleFetchedModel(
+                            idx,
+                        ));
+                    })
+                    .finish();
+
+                let mut label_text = item.id.clone();
+                if let Some(ref alias) = item.alias {
+                    label_text.push_str(&format!("  ({alias})"));
+                }
+                if item.already_added {
+                    label_text.push_str("  [已添加]");
+                }
+
+                let row_label = Text::new(label_text, font_family, 13.)
+                    .with_color(if item.already_added {
+                        muted_color
+                    } else {
+                        active_color
+                    })
+                    .finish();
+
+                let row_inner = Container::new(
+                    Flex::row()
+                        .with_main_axis_size(MainAxisSize::Max)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(10.)
+                        .with_child(checkbox)
+                        .with_child(Shrinkable::new(1., row_label).finish())
+                        .finish(),
+                )
+                .with_vertical_padding(6.)
+                .with_horizontal_padding(6.)
+                .finish();
+
+                let row_el = warpui::elements::Hoverable::new(
+                    item.row_mouse_state.clone(),
+                    move |_| row_inner,
+                )
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(CustomEndpointModalAction::ToggleFetchedModel(idx));
+                })
+                .finish();
+
+                list_col.add_child(row_el);
+            }
+        }
+
+        let list_scroll = ConstrainedBox::new(
+            Container::new(
+                ClippedScrollable::vertical(
+                    picker.scroll_state.clone(),
+                    list_col.finish(),
+                    ScrollbarWidth::Custom(MODAL_SCROLLBAR_WIDTH),
+                    warpui::elements::Fill::Solid(muted_color),
+                    warpui::elements::Fill::Solid(active_color),
+                    warpui::elements::Fill::None,
+                )
+                .with_overlayed_scrollbar()
+                .finish(),
+            )
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+            .with_padding_left(4.)
+            .with_padding_right(8.)
+            .finish(),
+        )
+        .with_width(INPUT_WIDTH)
+        .with_height(280.)
+        .finish();
+
+        let back_btn = appearance
+            .ui_builder()
+            .button(ButtonVariant::Secondary, picker.back_mouse_state.clone())
+            .with_text_label("返回".to_string())
+            .with_style(action_btn_style)
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(CustomEndpointModalAction::CloseFetchedModelPicker);
+            })
+            .finish();
+
+        let mut confirm_builder = appearance
+            .ui_builder()
+            .button(ButtonVariant::Accent, picker.confirm_mouse_state.clone())
+            .with_text_label(format!("添加所选 ({selected_count})"))
+            .with_style(action_btn_style);
+        if selected_count == 0 {
+            confirm_builder = confirm_builder.disabled();
+        }
+        let confirm_btn = confirm_builder
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(CustomEndpointModalAction::ConfirmFetchedModels);
+            })
+            .finish();
+
+        let bottom_row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(back_btn)
+            .with_child(Expanded::new(1., Empty::new().finish()).finish())
+            .with_child(confirm_btn)
+            .finish();
+
+        Container::new(
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(Container::new(header).with_margin_bottom(12.).finish())
+                .with_child(Container::new(search_input).with_margin_bottom(10.).finish())
+                .with_child(Container::new(toolbar).with_margin_bottom(10.).finish())
+                .with_child(Container::new(list_scroll).with_margin_bottom(16.).finish())
+                .with_child(bottom_row)
+                .finish(),
+        )
+        .with_margin_right(SCROLL_CONTENT_RIGHT_MARGIN)
+        .finish()
     }
 
     fn remove_model(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
@@ -865,6 +1270,9 @@ impl View for CustomEndpointModal {
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        if let Some(ref picker) = self.fetched_model_picker {
+            return self.render_fetched_model_picker(picker, app);
+        }
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
 
@@ -1290,6 +1698,20 @@ impl TypedActionView for CustomEndpointModal {
             CustomEndpointModalAction::Save => self.save(ctx),
             CustomEndpointModalAction::AddModel => self.add_model(ctx),
             CustomEndpointModalAction::FetchModels => self.fetch_models(ctx),
+            CustomEndpointModalAction::ToggleFetchedModel(idx) => {
+                self.toggle_fetched_model(*idx, ctx)
+            }
+            CustomEndpointModalAction::SelectAllFetchedModels => {
+                self.select_all_filtered_fetched_models(ctx)
+            }
+            CustomEndpointModalAction::ClearFetchedModels => {
+                self.clear_fetched_models_selection(ctx)
+            }
+            CustomEndpointModalAction::ConfirmFetchedModels => self.confirm_fetched_models(ctx),
+            CustomEndpointModalAction::CloseFetchedModelPicker => {
+                self.fetched_model_picker = None;
+                ctx.notify();
+            }
             CustomEndpointModalAction::RemoveModel(index) => self.remove_model(*index, ctx),
             CustomEndpointModalAction::RemoveEndpoint => {
                 if let Some(index) = self.editing_index {
