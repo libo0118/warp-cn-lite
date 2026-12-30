@@ -173,17 +173,17 @@ impl UserWorkspaces {
     /// UI without subscribing to Warp's Build plan. Upstream behavior is preserved when the
     /// feature is off.
     pub fn is_byo_api_key_enabled(&self, app: &AppContext) -> bool {
+        #[cfg(feature = "direct_llm_backend")]
+        if FeatureFlag::DirectLlmBackend.is_enabled() {
+            let _ = app;
+            return true;
+        }
         if AuthStateProvider::as_ref(app)
             .get()
             .is_anonymous_or_logged_out()
         {
             return false;
         }
-        #[cfg(feature = "direct_llm_backend")]
-        {
-            return true;
-        }
-        #[cfg(not(feature = "direct_llm_backend"))]
         self.current_workspace()
             .map(|workspace| workspace.billing_metadata.is_byo_api_key_enabled())
             .unwrap_or(FeatureFlag::SoloUserByok.is_enabled())
@@ -193,6 +193,11 @@ impl UserWorkspaces {
     /// Anonymous or logged-out users are not allowed to use custom inference.
     /// Controlled by the BYO_ENDPOINT billing policy.
     pub fn is_byo_endpoint_enabled(&self, app: &AppContext) -> bool {
+        #[cfg(feature = "direct_llm_backend")]
+        if FeatureFlag::DirectLlmBackend.is_enabled() {
+            let _ = app;
+            return true;
+        }
         if AuthStateProvider::as_ref(app)
             .get()
             .is_anonymous_or_logged_out()

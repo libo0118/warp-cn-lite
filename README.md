@@ -8,7 +8,8 @@
   * **物理删除商业与奖励模块**：删除 `app/src/billing` 与 `app/src/reward_view`，引入 `warp_platform` 编译边界并关闭云端定时 Agent / 升级提示单例。
   * **彻底中和遥测**：中和 `send_telemetry*` 宏及 `TelemetryApi` 的 RudderStack HTTP 上报与磁盘落盘，默认关闭遥测与崩溃上报，Windows `oss` 通道不编入 Sentry。
   * **免登录直进终端**：默认启用 `skip_firebase_anonymous_user` 并在启动与跳过路径加固，永不弹窗要求登录或创建 Firebase 匿名账号。
-  * **设置页与 Cargo features 精简**：隐藏 `Account`、`BillingAndUsage`、`Teams`、`WarpDrive`、`Warpify`、`Referrals`、`SharedBlocks`、`CodeIndexing`、`CloudEnvironments`、`WarpCloudAgentAPIKeys`；保留 `Appearance`、`Features`（中文切换）、`Agents`（Direct LLM Base URL + API Keys + 本地 MCP）、`Code`（编辑器与 Review）、`Keybindings`、`Privacy`、`About`；关闭 75 项云端 Oz / 计费 / 共享 / 后台向量索引 / 第三方订阅 feature flags。
+  * **设置页、顶部栏与侧边栏净化**：隐藏 10 个云端/商业设置页；移除左上角 **Oz 云智能体管理**入口、左侧边栏 **Warp 云盘（Warp Drive）**、右上角虚假账号粉色 `T` 头像（替换为简洁齿轮设置图标 ⚙）与云端通知收件箱、空白页云端对话提示及官方 `app.warp.dev` 更新轮询；关闭 85 项云端 Oz / 计费 / 共享 / 通知 / 引导弹窗 feature flags。
+  * **体积极限瘦身（341 MB → 227 MB，小于官方 245 MB）**：物理移除 51 MB 引导/营销 PNG/JPG 大图、移除 Windows 打包中未启用且报错的 `nld_classifier_v3`（剥离 `candle-core`/`tokenizers` 重依赖），并对 `[profile.rlto]` 启用 `opt-level = "s"`、`debug = 0`、`lto = "thin"`（`codegen-units = 16` 防 CI OOM）。
 
 ## Windows 安装版 & 真绿色便携版（无损升级）
 
@@ -26,7 +27,10 @@
 ## 自备 API Key（Direct LLM）配置
 
 无需登录 Warp 账号：
-1. 打开 **设置 → Agents → Warp Agent（API Keys）**，填写你的 Anthropic / OpenAI 兼容（如 DeepSeek、OpenRouter、本地 Ollama）/ Google Gemini 的 Base URL 与 API Key。
+1. 打开右上角 **⚙ 设置 → 智能体 → Warp 智能体**：
+   * 既可填写标准 OpenAI 兼容（如 DeepSeek、OpenRouter、Ollama）/ Anthropic / Google Gemini 的 Base URL 与 API Key（**自动兼容是否带 `/v1` 后缀**，启动与修改配置时自动刷新 `/v1/models`）；
+   * 也可点击 **`+ Add custom model`（自定义推理端点）** 手动添加任意中转站/无 `/v1/models` 路由的网关及模型名，无需登录即可直接出现在 `/model` 选择器并直连调用。
+2. 本地 MCP 服务器可在 **设置 → 智能体 → MCP 服务器** 添加，或直接编辑便携目录 `data\dot_warp\.mcp.json`（标准 `mcpServers` JSON）。
 2. 界面语言切换位于 **设置 → 功能 / 通用**。
 
 ## 许可证与上游致谢

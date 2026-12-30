@@ -6304,6 +6304,10 @@ impl Workspace {
         appearance: &Appearance,
         ctx: &AppContext,
     ) -> Option<Box<dyn Element>> {
+        if cfg!(feature = "skip_firebase_anonymous_user") {
+            let _ = (appearance, ctx);
+            return None;
+        }
         let user_workspaces = UserWorkspaces::as_ref(ctx);
         let current_team = user_workspaces.team_for_window(self.window_id);
         let has_joinable_teams = user_workspaces
@@ -9943,6 +9947,23 @@ impl Workspace {
     }
 
     fn user_menu_items(&self, app: &AppContext) -> Vec<MenuItem<WorkspaceAction>> {
+        if cfg!(feature = "skip_firebase_anonymous_user") {
+            let mut items = vec![
+                MenuItemFields::new(warp_i18n::t!("menu-user-settings"))
+                    .with_on_select_action(WorkspaceAction::ShowSettings)
+                    .into_item(),
+                MenuItemFields::new(warp_i18n::t!("menu-user-keyboard-shortcuts"))
+                    .with_on_select_action(WorkspaceAction::ToggleKeybindingsPage)
+                    .into_item(),
+            ];
+            #[cfg(not(target_family = "wasm"))]
+            items.push(
+                MenuItemFields::new(warp_i18n::t!("menu-user-view-warp-logs"))
+                    .with_on_select_action(WorkspaceAction::ViewLogs)
+                    .into_item(),
+            );
+            return items;
+        }
         let mut items = Vec::new();
         if !self.auth_state.is_anonymous_or_logged_out() {
             let name = self.auth_state.username_for_display().unwrap_or_default();
@@ -21604,13 +21625,15 @@ impl Workspace {
                     .finish(),
             );
         } else {
-            let resource_center_closed = !self.current_workspace_state.is_resource_center_open;
-            if resource_center_closed && ContextFlag::WarpEssentials.is_enabled() {
-                target.add_child(
-                    Container::new(self.render_resource_center_button(appearance, ctx))
-                        .with_margin_left(TAB_BAR_PADDING_LEFT)
-                        .finish(),
-                );
+            if !cfg!(feature = "skip_firebase_anonymous_user") {
+                let resource_center_closed = !self.current_workspace_state.is_resource_center_open;
+                if resource_center_closed && ContextFlag::WarpEssentials.is_enabled() {
+                    target.add_child(
+                        Container::new(self.render_resource_center_button(appearance, ctx))
+                            .with_margin_left(TAB_BAR_PADDING_LEFT)
+                            .finish(),
+                    );
+                }
             }
 
             target.add_child(
@@ -24012,7 +24035,7 @@ impl Workspace {
                 entry_focus: GlobalSearchEntryFocus::Results,
             });
         }
-        if *WarpDriveSettings::as_ref(ctx).enable_warp_drive {
+        if cfg!(feature = "warp_platform") && *WarpDriveSettings::as_ref(ctx).enable_warp_drive {
             views.push(ToolPanelView::WarpDrive);
         }
         views

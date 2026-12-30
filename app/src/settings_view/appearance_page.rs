@@ -3769,6 +3769,10 @@ struct ToolsPanelWarpDriveWidget {
 impl SettingsWidget for ToolsPanelWarpDriveWidget {
     type View = AppearanceSettingsPageView;
 
+    fn should_render(&self, _app: &AppContext) -> bool {
+        cfg!(feature = "warp_platform")
+    }
+
     fn search_terms(&self) -> &str {
         "tools panel tabs warp drive left panel visibility"
     }

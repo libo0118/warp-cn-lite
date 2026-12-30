@@ -491,6 +491,9 @@ lto = "thin"
 # compiler errors. We use a shorthand to get around these issues.
 [profile.rlto]
 inherits = "release-lto"
+opt-level = "s"
+codegen-units = 16
+debug = 0
 
 # A custom release-like profile that forces debug assertions on.
 [profile.release-lto-debug_assertions]

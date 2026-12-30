@@ -754,21 +754,25 @@ fn render_body(props: ZeroStateBodyProps<'_>, app: &AppContext) -> Vec<Box<dyn E
                     )]),
                     app,
                 ),
-                render_standard_message(
-                    Message::new(vec![MessageItem::clickable(
-                        vec![
-                            MessageItem::keystroke(
-                                ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone(),
-                            ),
-                            MessageItem::text("start a new cloud agent conversation"),
-                        ],
-                        |ctx| {
-                            ctx.dispatch_typed_action(TerminalAction::EnterCloudAgentView);
-                        },
-                        state_handles.start_cloud_conversation.clone(),
-                    )]),
-                    app,
-                ),
+                if FeatureFlag::CloudMode.is_enabled() {
+                    render_standard_message(
+                        Message::new(vec![MessageItem::clickable(
+                            vec![
+                                MessageItem::keystroke(
+                                    ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone(),
+                                ),
+                                MessageItem::text("start a new cloud agent conversation"),
+                            ],
+                            |ctx| {
+                                ctx.dispatch_typed_action(TerminalAction::EnterCloudAgentView);
+                            },
+                            state_handles.start_cloud_conversation.clone(),
+                        )]),
+                        app,
+                    )
+                } else {
+                    Empty::new().finish()
+                },
                 render_standard_message(
                     Message::new(vec![MessageItem::clickable(
                         vec![

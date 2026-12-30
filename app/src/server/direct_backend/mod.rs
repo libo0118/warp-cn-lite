@@ -112,7 +112,7 @@ fn resolve_from_env() -> Option<ResolvedProvider> {
     let base_url = std::env::var("WARP_CN_BASE_URL")
         .ok()
         .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/').to_string())
+        .map(|s| normalize_base_url(&s))
         .unwrap_or_else(|| default_base_url(kind).to_string());
     let model_id = std::env::var("WARP_CN_MODEL")
         .ok()
@@ -166,6 +166,29 @@ fn resolve(config: &DirectBackendConfig, api_keys: &ApiKeyManager) -> Option<Res
             });
         }
     }
+    // Fallback to user-configured `+ Add custom model` endpoints so gateways
+    // without /v1/models (or multi-endpoint setups) also work in Direct mode.
+    for ep in api_keys.custom_endpoints() {
+        let key = ep.api_key.trim();
+        let url = normalize_base_url(&ep.url);
+        if key.is_empty() || url.is_empty() {
+            continue;
+        }
+        if let Some(model) = ep.models.iter().find(|m| !m.name.trim().is_empty()) {
+            let kind = match ep.schema {
+                ::ai::api_keys::CustomEndpointSchema::AnthropicMessages => {
+                    DirectProviderKind::Anthropic
+                }
+                _ => DirectProviderKind::OpenAiCompatible,
+            };
+            return Some(ResolvedProvider {
+                kind,
+                api_key: key.to_owned(),
+                base_url: url,
+                model_id: model.name.trim().to_owned(),
+            });
+        }
+    }
     None
 }
 
@@ -195,8 +218,19 @@ fn pick_api_key(
     }
 }
 
+/// Normalizes a user-supplied Base URL so both `https://host/prefix` and
+/// `https://host/prefix/v1` work without producing `/v1/v1/...` 404s.
+pub(crate) fn normalize_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/v1")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
 fn pick_base_url(kind: DirectProviderKind, overrides: &ProviderOverrides) -> String {
-    let trimmed = overrides.base_url.trim().trim_end_matches('/').to_owned();
+    let trimmed = normalize_base_url(&overrides.base_url);
     if !trimmed.is_empty() {
         return trimmed;
     }

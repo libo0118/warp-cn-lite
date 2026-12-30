@@ -68,7 +68,7 @@ pub async fn fetch_dynamic_catalog() -> Option<anyhow::Result<ModelsByFeature>> 
         let base_url = if overrides.base_url.trim().is_empty() {
             default_base_url(kind).to_string()
         } else {
-            overrides.base_url.trim().trim_end_matches('/').to_string()
+            super::normalize_base_url(&overrides.base_url)
         };
         return Some(fetch_for_provider(kind, &base_url, api_key).await);
     }

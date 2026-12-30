@@ -135,7 +135,9 @@ impl AutoupdateState {
     /// Must be called explicitly once onboarding (if any) has completed. For returning users
     /// who bypass onboarding, this should be called during app startup.
     pub fn start_polling(&mut self, ctx: &mut ModelContext<Self>) {
-        if self.polling_started {
+        if self.polling_started
+            || warp_core::channel::ChannelState::channel() == warp_core::channel::Channel::Oss
+        {
             return;
         }
         if FeatureFlag::Autoupdate.is_enabled() && AppExecutionMode::as_ref(ctx).can_autoupdate() {

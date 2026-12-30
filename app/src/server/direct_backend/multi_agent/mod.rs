@@ -375,11 +375,6 @@ pub fn run(request: &api::Request) -> AIOutputStream<api::ResponseEvent> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-    let mut provider = match resolve_provider() {
-        Some(p) => p,
-        None => return error_stream(conversation_id, NO_PROVIDER.into()),
-    };
-
     let decoded = decode::decode(request);
     if !decoded.has_user_input {
         return error_stream(
@@ -388,13 +383,28 @@ pub fn run(request: &api::Request) -> AIOutputStream<api::ResponseEvent> {
         );
     }
 
-    // Picker selection overrides the per-provider default. Without this the
-    // dynamic catalog ID (e.g. `deepseek-v4-flash`) shown in `/MODEL` would
-    // be ignored and DeepSeek would reject the request because we shipped
-    // the OpenAI default `gpt-4o-mini`.
-    if let Some(base) = decoded.base_model.as_deref() {
-        provider.model_id = base.to_owned();
-    }
+    // Priority 1: explicit match against user's `+ Add custom model` endpoints
+    // (matched by model `config_key` UUID or raw `slug`).
+    // Priority 2: standard DirectBackendConfig / ApiKeyManager / env provider.
+    // Priority 3: first configured `+ Add custom model` endpoint (when picker is on `auto`).
+    let provider = if let Some(custom) =
+        resolve_from_custom_providers(request, decoded.base_model.as_deref(), true)
+    {
+        custom
+    } else if let Some(mut p) = resolve_provider() {
+        if let Some(base) = decoded.base_model.as_deref() {
+            if base != "auto" && !base.is_empty() {
+                p.model_id = base.to_owned();
+            }
+        }
+        p
+    } else if let Some(custom) =
+        resolve_from_custom_providers(request, decoded.base_model.as_deref(), false)
+    {
+        custom
+    } else {
+        return error_stream(conversation_id, NO_PROVIDER.into());
+    };
 
     log::info!(
         "DirectBackend run: provider={:?} model={} turns={} mcp_servers={} existing_task={}",
@@ -571,6 +581,62 @@ pub(super) fn sanitize_error(e: &anyhow::Error) -> String {
     format!("Direct LLM Agent Mode failed: {s}")
 }
 
+fn resolve_from_custom_providers(
+    request: &api::Request,
+    selected_model: Option<&str>,
+    require_exact_match: bool,
+) -> Option<ResolvedProvider> {
+    use api::request::settings::custom_model_providers::CustomEndpointSchema;
+
+    let custom = request.settings.as_ref()?.custom_model_providers.as_ref()?;
+    let target = selected_model.map(str::trim).filter(|s| !s.is_empty() && *s != "auto");
+
+    let build = |p: &api::request::settings::custom_model_providers::CustomModelProvider,
+                 m: &api::request::settings::custom_model_providers::CustomModel|
+     -> Option<ResolvedProvider> {
+        let api_key = p.api_key.trim();
+        let base_url = super::normalize_base_url(&p.base_url);
+        let slug = m.slug.trim();
+        if api_key.is_empty() || base_url.is_empty() || slug.is_empty() {
+            return None;
+        }
+        let kind = match CustomEndpointSchema::try_from(p.schema).ok() {
+            Some(CustomEndpointSchema::AnthropicMessages) => DirectProviderKind::Anthropic,
+            _ => DirectProviderKind::OpenAiCompatible,
+        };
+        Some(ResolvedProvider {
+            kind,
+            api_key: api_key.to_owned(),
+            base_url,
+            model_id: slug.to_owned(),
+        })
+    };
+
+    if let Some(target_id) = target {
+        for p in &custom.providers {
+            for m in &p.models {
+                if m.config_key == target_id || m.slug == target_id {
+                    if let Some(resolved) = build(p, m) {
+                        return Some(resolved);
+                    }
+                }
+            }
+        }
+    }
+
+    if !require_exact_match {
+        for p in &custom.providers {
+            for m in &p.models {
+                if let Some(resolved) = build(p, m) {
+                    return Some(resolved);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn resolve_provider() -> Option<ResolvedProvider> {
     // Priority 1: in-process snapshot of `DirectBackendConfig` (UI-driven).
     // The snapshot is published whenever the model persists, so changes
@@ -608,7 +674,7 @@ fn resolve_from_snapshot() -> Option<ResolvedProvider> {
         let base_url = if overrides.base_url.trim().is_empty() {
             default_base_url(kind).to_string()
         } else {
-            overrides.base_url.trim().trim_end_matches('/').to_string()
+            super::normalize_base_url(&overrides.base_url)
         };
         let model_id = if overrides.model_id.trim().is_empty() {
             default_model_id(kind).to_string()

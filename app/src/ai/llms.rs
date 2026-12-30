@@ -898,8 +898,19 @@ impl LLMPreferences {
         // so that it's available by the time test steps like `set_preferred_agent_mode_llm` run.
         // In production, this is handled reactively (on auth complete, network online, etc.)
         // to avoid duplicate requests at startup.
-        #[cfg(feature = "agent_mode_evals")]
-        me.refresh_available_models(&ResolvedTeamScope::teamless(), ctx);
+        #[cfg(feature = "direct_llm_backend")]
+        {
+            ctx.subscribe_to_model(
+                &::ai::direct_backend::DirectBackendConfig::handle(ctx),
+                |me, _, _event, ctx| {
+                    me.refresh_available_models(&crate::workspaces::user_workspaces::ResolvedTeamScope::from_uid(None), ctx);
+                },
+            );
+            me.refresh_available_models(&crate::workspaces::user_workspaces::ResolvedTeamScope::from_uid(None), ctx);
+        }
+
+        #[cfg(all(feature = "agent_mode_evals", not(feature = "direct_llm_backend")))]
+        me.refresh_available_models(&ResolvedTeamScope::from_uid(None), ctx);
 
         me
     }
@@ -1407,6 +1418,11 @@ impl LLMPreferences {
     }
 
     fn custom_inference_enabled(app: &AppContext) -> bool {
+        #[cfg(feature = "direct_llm_backend")]
+        if FeatureFlag::DirectLlmBackend.is_enabled() {
+            let _ = app;
+            return true;
+        }
         UserWorkspaces::as_ref(app).is_byo_endpoint_enabled_for_any_team(app)
     }
 
@@ -2065,20 +2081,23 @@ impl LLMPreferences {
                     }
                     Some(Err(e)) => {
                         log::warn!(
-                            "DirectBackend: dynamic catalog fetch failed, falling back to upstream: {e:#}"
+                            "DirectBackend: dynamic catalog fetch failed (custom endpoints still work): {e:#}"
                         );
-                        if AuthStateProvider::as_ref(ctx).get().is_logged_in() {
-                            me.refresh_authed_models_for_team_uid(team_uid, ctx);
-                        } else {
-                            me.refresh_public_models(ctx);
+                        if !cfg!(feature = "skip_firebase_anonymous_user") {
+                            if AuthStateProvider::as_ref(ctx).get().is_logged_in() {
+                                me.refresh_authed_models_for_team_uid(team_uid, ctx);
+                            } else {
+                                me.refresh_public_models(ctx);
+                            }
                         }
                     }
                     None => {
-                        // No direct provider configured — fall through to upstream.
-                        if AuthStateProvider::as_ref(ctx).get().is_logged_in() {
-                            me.refresh_authed_models_for_team_uid(team_uid, ctx);
-                        } else {
-                            me.refresh_public_models(ctx);
+                        if !cfg!(feature = "skip_firebase_anonymous_user") {
+                            if AuthStateProvider::as_ref(ctx).get().is_logged_in() {
+                                me.refresh_authed_models_for_team_uid(team_uid, ctx);
+                            } else {
+                                me.refresh_public_models(ctx);
+                            }
                         }
                     }
                 },
