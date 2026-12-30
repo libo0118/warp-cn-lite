@@ -496,7 +496,9 @@ impl LoginSlideView {
             },
             ctx
         );
-        if FeatureFlag::SkipFirebaseAnonymousUser.is_enabled() {
+        if cfg!(feature = "skip_firebase_anonymous_user")
+            || FeatureFlag::SkipFirebaseAnonymousUser.is_enabled()
+        {
             AuthManager::handle(ctx).update(ctx, |_, ctx| {
                 ctx.emit(AuthManagerEvent::SkippedLogin);
             });

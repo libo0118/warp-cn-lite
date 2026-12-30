@@ -6,7 +6,7 @@ use anyhow::anyhow;
 use chrono::{DateTime, Duration, Utc};
 use cloud_object_client::MockObjectClient;
 use cloud_objects::cloud_object::ServerPermissions;
-use firebase::FirebaseError;
+use warp_server_client::auth::FirebaseError;
 use itertools::Itertools;
 use warpui::{App, Entity, ModelHandle, SingletonEntity};
 

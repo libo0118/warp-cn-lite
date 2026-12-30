@@ -414,7 +414,7 @@ impl Client {
             before_response_send_fn(&request, &serialized_payload);
         }
 
-        let _guard = prevent_sleep_reason.map(prevent_sleep::prevent_sleep);
+        let _ = prevent_sleep_reason;
 
         cfg_if::cfg_if! {
             if #[cfg(target_family = "wasm")] {
@@ -585,11 +585,7 @@ impl<'a> RequestBuilder<'a> {
             future::ready(true)
         });
 
-        // Wrap the stream in one that holds onto a prevent_sleep guard, if one is required here.
-        let stream = prevent_sleep::Stream::wrap(
-            stream,
-            prevent_sleep_reason.map(prevent_sleep::prevent_sleep),
-        );
+        let _ = prevent_sleep_reason;
 
         cfg_if::cfg_if! {
             if #[cfg(target_family = "wasm")] {

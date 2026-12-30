@@ -93,6 +93,12 @@ impl TelemetryApi {
     // Batches up telemetry events from the global queue and sends a Message to the Rudderstack API.
     // Returns the number of events that were flushed.
     pub async fn flush_events(&self, settings_snapshot: PrivacySettingsSnapshot) -> Result<usize> {
+        #[cfg(not(test))]
+        if true {
+            let _ = settings_snapshot;
+            let _ = warpui::telemetry::flush_events();
+            return Ok(0);
+        }
         let events = warpui::telemetry::flush_events();
         let event_count = events.len();
 
@@ -306,6 +312,11 @@ impl TelemetryApi {
         messages: Vec<RudderBatchMessageWithMetadata>,
         settings_snapshot: PrivacySettingsSnapshot,
     ) -> Result<()> {
+        #[cfg(not(test))]
+        if true {
+            let _ = (&messages, &settings_snapshot);
+            return Ok(());
+        }
         if messages.is_empty() {
             log::debug!("Dropping empty RudderStack telemetry batch");
             return Ok(());

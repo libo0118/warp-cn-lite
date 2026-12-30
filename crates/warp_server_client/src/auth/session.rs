@@ -3,7 +3,7 @@ use std::result::Result as StdResult;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use firebase::{FetchAccessTokenResponse, FirebaseError};
+use super::{FetchAccessTokenResponse, FirebaseError};
 use futures::lock::Mutex as AsyncMutex;
 use http::StatusCode;
 use http::header::RETRY_AFTER;
@@ -453,6 +453,16 @@ impl AuthSession {
     }
 
     fn fetch_auth_tokens(&self, token: FirebaseToken) -> BoxFuture<'static, TokenRefreshResult> {
+        #[cfg(not(test))]
+        if true {
+            let _ = token;
+            return Box::pin(async {
+                Err(TokenRefreshError::Firebase(FirebaseError {
+                    code: 403,
+                    message: "Firebase authentication is disabled in warp-cn-lite".to_string(),
+                }))
+            });
+        }
         let client = self.client.clone();
         let firebase_api_key = ChannelState::firebase_api_key();
         let direct_url = token.access_token_url(&firebase_api_key);

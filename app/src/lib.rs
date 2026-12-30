@@ -10,7 +10,6 @@ mod app_state;
 mod auth;
 mod autoupdate;
 mod banner;
-mod billing;
 mod changelog_model;
 mod chip_configurator;
 mod cloud_object;
@@ -70,7 +69,6 @@ mod referral_theme_status;
 #[allow(dead_code)]
 mod remote_server;
 mod resource_limits;
-mod reward_view;
 mod safe_triangle;
 mod search_bar;
 mod server;
@@ -154,6 +152,7 @@ pub use ai::agent::todos::AIAgentTodoList;
 pub use ai::agent::{AIAgentActionResultType, FileEdit, TodoOperation};
 use ai::agent_conversations_model::AgentConversationsModel;
 use ai::agent_management::AgentNotificationsModel;
+#[cfg(feature = "warp_platform")]
 use ai::ambient_agents::scheduled::ScheduledAgentManager;
 use ai::blocklist::hooks::HookRuntime;
 use ai::blocklist::{BlocklistAIHistoryModel, BlocklistAIPermissions};
@@ -321,7 +320,7 @@ use crate::settings::cloud_preferences_syncer::{
     CloudPreferencesSyncerEvent, initialize_cloud_preferences_syncer,
 };
 use crate::settings::manager::SettingsManager;
-use crate::settings::{AISettings, AccessibilitySettings, ScrollSettings, SelectionSettings};
+use crate::settings::{AccessibilitySettings, ScrollSettings, SelectionSettings};
 use crate::settings_view::DisplayCount;
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
 use crate::suggestions::ignored_suggestions_model::IgnoredSuggestionsModel;
@@ -996,52 +995,10 @@ fn run_worker_command(worker: &warp_cli::WorkerCommand) -> Result<()> {
 
 /// Serves computer-use tools to an external agent harness over MCP on stdin/stdout.
 #[cfg(not(target_family = "wasm"))]
-fn run_computer_use_mcp(args: &warp_cli::computer_use_mcp::ComputerUseMcpArgs) -> Result<()> {
-    use computer_use_mcp::{
-        ComputerUseMcpConfig, ImageConstraints, KeyDialect, RecordingDestination,
-    };
-    use warp_cli::computer_use_mcp::ComputerUseModelFamily;
-
-    use crate::ai::blocklist::video_recording_enabled;
-
-    if !FeatureFlag::ComputerUseMcp.is_enabled() {
-        return Err(anyhow!(
-            "The computer use MCP server is not enabled in this build"
-        ));
-    }
-    // Stdout is the protocol channel, so log to stderr. No crash reporting, no initialize_app.
-    warp_logging::init(warp_logging::LogConfig {
-        frontend: LogFrontend::Cli,
-        log_destination: Some(LogDestination::Stderr),
-        ..Default::default()
-    })?;
-    let recording = if args.no_recording || !video_recording_enabled() {
-        None
-    } else if let Some(run_id) = &args.run_id {
-        Some(RecordingDestination::OzRun {
-            cli: std::env::current_exe().context("Failed to locate the Warp CLI")?,
-            run_id: run_id.clone(),
-        })
-    } else {
-        Some(RecordingDestination::Directory(
-            args.recordings_dir
-                .clone()
-                .unwrap_or_else(|| std::env::temp_dir().join("warp-computer-use-recordings")),
-        ))
-    };
-    let (defaults, key_dialect) = match args.model_family {
-        ComputerUseModelFamily::Anthropic => (ImageConstraints::ANTHROPIC, KeyDialect::Anthropic),
-        ComputerUseModelFamily::OpenAi => (ImageConstraints::OPENAI, KeyDialect::OpenAi),
-    };
-    computer_use_mcp::run_stdio(ComputerUseMcpConfig {
-        image_constraints: ImageConstraints {
-            max_long_edge_px: args.max_long_edge_px.unwrap_or(defaults.max_long_edge_px),
-            max_total_px: args.max_total_px.unwrap_or(defaults.max_total_px),
-        },
-        key_dialect,
-        settle_delay: std::time::Duration::from_millis(args.settle_ms),
-        recording,
-    })
+fn run_computer_use_mcp(_args: &warp_cli::computer_use_mcp::ComputerUseMcpArgs) -> Result<()> {
+    Err(anyhow!(
+        "The computer use MCP server is disabled in warp-cn-lite"
+    ))
 }
 
 /// Runs an integration test using the provided test driver.
@@ -2279,12 +2236,10 @@ pub(crate) fn initialize_app(
     root_view::init(ctx);
     voltron::init(ctx);
     auth::init(ctx);
-    reward_view::init(ctx);
     crate::view_components::find::init(ctx);
     prompt::editor_modal::init(ctx);
     ai::blocklist::agent_view::editor::init(ctx);
     undo_close::init(ctx);
-    billing::shared_objects_creation_denied_modal::init(ctx);
     tab_configs::new_worktree_modal::init(ctx);
     tab_configs::params_modal::init(ctx);
     ai::blocklist::init(ctx);
@@ -2669,6 +2624,7 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(EnvVarCollectionManager::new);
     ctx.add_singleton_model(WorkflowManager::new);
 
+    #[cfg(feature = "warp_platform")]
     if FeatureFlag::ScheduledAmbientAgents.is_enabled() {
         ctx.add_singleton_model(ScheduledAgentManager::new);
     }
@@ -2697,6 +2653,8 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(HarnessAvailabilityModel::new);
     ctx.add_singleton_model(ConnectedSelfHostedWorkersModel::new);
 
+    #[cfg(feature = "warp_platform")]
+    {
     let tip_model_handle = ctx.add_singleton_model(|ctx| {
         ai::agent_tips::AITipModel::<ai::AgentTip>::new_for_agent_tips(ctx)
     });
@@ -2728,6 +2686,7 @@ pub(crate) fn initialize_app(
                 model.revalidate_tips(ctx);
             });
         });
+    }
     }
 
     timer.mark_interval_end("SINGLETON_MODELS_REGISTERED");
@@ -2842,7 +2801,6 @@ pub(crate) fn initialize_app(
     if launch_mode.should_start_local_http_server() {
         ctx.add_singleton_model(move |ctx| {
             let routers = vec![
-                app_installation_detection::make_router(),
                 profiling::make_router(),
             ];
             http_server::HttpServer::new(routers, ctx)

@@ -342,6 +342,29 @@ use std::fmt::{self, Display};
 
 use crate::util::bindings::custom_tag_to_keystroke;
 
+impl SettingsSection {
+    fn warp_cn_lite_default() -> Self {
+        SettingsSection::Appearance
+    }
+
+    fn is_hidden_in_warp_cn_lite(&self) -> bool {
+        cfg!(feature = "skip_firebase_anonymous_user")
+            && matches!(
+                self,
+                Self::Account
+                    | Self::BillingAndUsage
+                    | Self::Referrals
+                    | Self::Teams
+                    | Self::WarpDrive
+                    | Self::Warpify
+                    | Self::SharedBlocks
+                    | Self::CodeIndexing
+                    | Self::CloudEnvironments
+                    | Self::WarpCloudAgentAPIKeys
+            )
+    }
+}
+
 impl Display for SettingsSection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1457,8 +1480,11 @@ impl SettingsView {
 
         // Build sidebar nav items. Umbrellas group their subpages here and
         // nowhere else, so this list is the only place membership is declared.
+        // warp-cn-lite: hide cloud/account/billing/team/drive/indexing sections while
+        // keeping Agents (Direct LLM API Keys + Base URL + local MCP) & Chinese UI settings.
         let mut nav_items = vec![
-            SettingsNavItem::Page(SettingsSection::Account),
+            SettingsNavItem::Page(SettingsSection::Appearance),
+            SettingsNavItem::Page(SettingsSection::Features),
             SettingsNavItem::Umbrella(SettingsUmbrella::new(
                 warp_i18n::t!("settings-umbrella-agents"),
                 vec![
@@ -1469,29 +1495,11 @@ impl SettingsView {
                     SettingsSection::ThirdPartyCLIAgents,
                 ],
             )),
-            SettingsNavItem::Page(SettingsSection::BillingAndUsage),
             SettingsNavItem::Umbrella(SettingsUmbrella::new(
                 warp_i18n::t!("settings-umbrella-code"),
-                vec![
-                    SettingsSection::CodeIndexing,
-                    SettingsSection::EditorAndCodeReview,
-                ],
+                vec![SettingsSection::EditorAndCodeReview],
             )),
-            SettingsNavItem::Umbrella(SettingsUmbrella::new(
-                warp_i18n::t!("settings-umbrella-cloud-platform"),
-                vec![
-                    SettingsSection::CloudEnvironments,
-                    SettingsSection::WarpCloudAgentAPIKeys,
-                ],
-            )),
-            SettingsNavItem::Page(SettingsSection::Teams),
-            SettingsNavItem::Page(SettingsSection::Appearance),
-            SettingsNavItem::Page(SettingsSection::Features),
             SettingsNavItem::Page(SettingsSection::Keybindings),
-            SettingsNavItem::Page(SettingsSection::Warpify),
-            SettingsNavItem::Page(SettingsSection::Referrals),
-            SettingsNavItem::Page(SettingsSection::SharedBlocks),
-            SettingsNavItem::Page(SettingsSection::WarpDrive),
             SettingsNavItem::Page(SettingsSection::Privacy),
             SettingsNavItem::Page(SettingsSection::About),
         ];
@@ -1511,9 +1519,14 @@ impl SettingsView {
 
         let initial_page = match page {
             Some(SettingsSection::Scripting) if !FeatureFlag::WarpControlCli.is_enabled() => {
-                SettingsSection::Account
+                SettingsSection::warp_cn_lite_default()
             }
-            other => other.unwrap_or_default(),
+            other => other.unwrap_or_else(SettingsSection::warp_cn_lite_default),
+        };
+        let initial_page = if initial_page.is_hidden_in_warp_cn_lite() {
+            SettingsSection::warp_cn_lite_default()
+        } else {
+            initial_page
         };
 
         // Auto-expand the umbrella if the initial page is one of its subpages.
@@ -2113,6 +2126,11 @@ impl SettingsView {
         allow_steal_focus: bool,
         ctx: &mut ViewContext<Self>,
     ) {
+        let section = if section.is_hidden_in_warp_cn_lite() {
+            SettingsSection::warp_cn_lite_default()
+        } else {
+            section
+        };
         // Every nav target owns its backing page. Check it exists.
         if self.settings_page(section).is_none() {
             return;

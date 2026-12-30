@@ -4,7 +4,7 @@
 //! infrastructure and is unreachable on a fork). Drives the Settings page
 //! Version row:
 //!   * Shows current version.
-//!   * Polls the latest release on `Heartcoolman/warp-cn`.
+//!   * Polls the latest release on `libo0118/warp-cn-lite`.
 //!   * Lets the user trigger an in-place download/verify/extract/replace
 //!     pipeline (see [`install`]) when the release publishes a signed
 //!     tarball + `.minisig`. Falls back to "Open on GitHub" otherwise.
@@ -51,11 +51,11 @@ pub(crate) fn pending_update_visible(app: &AppContext) -> bool {
     )
 }
 
-const REPO_API_URL: &str = "https://api.github.com/repos/Heartcoolman/warp-cn/releases/latest";
-pub(crate) const REPO_RELEASES_URL: &str = "https://github.com/Heartcoolman/warp-cn/releases";
+const REPO_API_URL: &str = "https://api.github.com/repos/libo0118/warp-cn-lite/releases/latest";
+pub(crate) const REPO_RELEASES_URL: &str = "https://github.com/libo0118/warp-cn-lite/releases";
 const REPO_TAGS_API: &str =
-    "https://api.github.com/repos/Heartcoolman/warp-cn/git/matching-refs/tags/";
-const REPO_GIT_TAGS_API: &str = "https://api.github.com/repos/Heartcoolman/warp-cn/git/tags/";
+    "https://api.github.com/repos/libo0118/warp-cn-lite/git/matching-refs/tags/";
+const REPO_GIT_TAGS_API: &str = "https://api.github.com/repos/libo0118/warp-cn-lite/git/tags/";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const USER_AGENT: &str = "warp-cn-update-check/0.1";
 const ACCEPT_HEADER: &str = "application/vnd.github+json";

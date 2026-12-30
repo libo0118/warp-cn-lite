@@ -210,8 +210,8 @@ impl PrivacySettingsSnapshot {
     pub fn mock() -> Self {
         Self {
             cloud_conversation_storage_enabled: None,
-            is_telemetry_enabled: true,
-            is_crash_reporting_enabled: true,
+            is_telemetry_enabled: false,
+            is_crash_reporting_enabled: false,
             is_telemetry_force_enabled: true,
             should_collect_ai_ugc_telemetry: true,
         }
@@ -365,8 +365,8 @@ impl PrivacySettings {
 
     pub fn refresh_to_default(&mut self) {
         // TODO(zach): this seems incorrect - should we also update the values on disk?
-        self.is_telemetry_enabled = true;
-        self.is_crash_reporting_enabled = true;
+        self.is_telemetry_enabled = false;
+        self.is_crash_reporting_enabled = false;
         self.is_cloud_conversation_storage_enabled = true;
         self.is_telemetry_force_enabled = false;
         self.is_enterprise_secret_redaction_enabled = false;
@@ -457,8 +457,8 @@ impl PrivacySettings {
         Self {
             auth_state: Arc::new(AuthState::new_for_test()),
             auth_client: Arc::new(MockAuthClient::new()),
-            is_crash_reporting_enabled: true,
-            is_telemetry_enabled: true,
+            is_crash_reporting_enabled: false,
+            is_telemetry_enabled: false,
             is_cloud_conversation_storage_enabled: true,
             user_secret_regex_list: CustomSecretRegexList::new(None),
             has_initialized_default_secret_regexes: HasInitializedDefaultSecretRegexes::new(None),
