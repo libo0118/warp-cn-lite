@@ -74,6 +74,7 @@ pub enum CustomEndpointModalAction {
     Cancel,
     Save,
     AddModel,
+    FetchModels,
     RemoveModel(usize),
     RemoveEndpoint,
     SetSchema(CustomEndpointSchema),
@@ -96,6 +97,9 @@ pub struct CustomEndpointModal {
     cancel_button_mouse_state: MouseStateHandle,
     save_button_mouse_state: MouseStateHandle,
     add_model_button_mouse_state: MouseStateHandle,
+    fetch_models_button_mouse_state: MouseStateHandle,
+    is_fetching_models: bool,
+    fetch_models_status: Option<(bool, String)>,
     remove_endpoint_button: ViewHandle<ActionButton>,
     editing_index: Option<usize>,
     url_has_error: bool,
@@ -276,6 +280,9 @@ impl CustomEndpointModal {
             cancel_button_mouse_state: Default::default(),
             save_button_mouse_state: Default::default(),
             add_model_button_mouse_state: Default::default(),
+            fetch_models_button_mouse_state: Default::default(),
+            is_fetching_models: false,
+            fetch_models_status: None,
             remove_endpoint_button,
             editing_index,
             url_has_error,
@@ -347,6 +354,8 @@ impl CustomEndpointModal {
     ) {
         self.editing_index = editing_index;
         self.scroll_state = Default::default();
+        self.is_fetching_models = false;
+        self.fetch_models_status = None;
         self.endpoint_name_editor.update(ctx, |editor, ctx| {
             editor.set_buffer_text(endpoint.map(|e| e.name.as_str()).unwrap_or(""), ctx);
         });
@@ -413,6 +422,8 @@ impl CustomEndpointModal {
     }
 
     pub fn on_close(&mut self, ctx: &mut ViewContext<Self>) {
+        self.is_fetching_models = false;
+        self.fetch_models_status = None;
         self.endpoint_name_editor.update(ctx, |editor, ctx| {
             editor.clear_buffer_and_reset_undo_stack(ctx);
         });
@@ -533,6 +544,131 @@ impl CustomEndpointModal {
         // ClippedScrollable clamps this to its true maximum after laying out the new row.
         // Until the form overflows, that maximum remains zero and the modal grows naturally.
         self.scroll_state.scroll_to(Pixels::new(f32::MAX));
+        ctx.notify();
+    }
+
+    fn fetch_models(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.is_fetching_models {
+            return;
+        }
+        let url = self.endpoint_url_editor.as_ref(ctx).buffer_text(ctx);
+        let api_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
+        if url.trim().is_empty() || api_key.trim().is_empty() {
+            self.fetch_models_status =
+                Some((true, "请先填写 Endpoint URL 和 API key".to_string()));
+            ctx.notify();
+            return;
+        }
+        self.validate_url_field(ctx);
+        if self.url_has_error {
+            self.fetch_models_status = Some((true, "Endpoint URL 格式不正确".to_string()));
+            ctx.notify();
+            return;
+        }
+        let is_anthropic = matches!(
+            self.selected_schema(ctx),
+            CustomEndpointSchema::AnthropicMessages
+        );
+        self.is_fetching_models = true;
+        self.fetch_models_status = Some((false, "正在从接口获取模型列表...".to_string()));
+        ctx.notify();
+
+        #[cfg(feature = "direct_llm_backend")]
+        {
+            let _ = ctx.spawn(
+                async_compat::Compat::new(async move {
+                    crate::server::direct_backend::model_catalog::fetch_models_for_custom_endpoint(
+                        &url,
+                        &api_key,
+                        is_anthropic,
+                    )
+                    .await
+                }),
+                Self::handle_fetched_models,
+            );
+        }
+        #[cfg(not(feature = "direct_llm_backend"))]
+        {
+            let _ = is_anthropic;
+            self.is_fetching_models = false;
+            self.fetch_models_status = Some((true, "当前构建未启用直连后端".to_string()));
+            ctx.notify();
+        }
+    }
+
+    #[cfg(feature = "direct_llm_backend")]
+    fn handle_fetched_models(
+        &mut self,
+        result: anyhow::Result<Vec<(String, Option<String>)>>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.is_fetching_models = false;
+        match result {
+            Ok(models) => {
+                let mut existing: std::collections::HashSet<String> = self
+                    .model_rows
+                    .iter()
+                    .map(|r| r.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+
+                // Drop empty placeholder rows before inserting fetched models.
+                self.model_rows.retain(|r| {
+                    !r.name_editor
+                        .as_ref(ctx)
+                        .buffer_text(ctx)
+                        .trim()
+                        .is_empty()
+                });
+
+                let font_family = Appearance::as_ref(ctx).ui_font_family();
+                let text_colors = crate::settings_view::editor_text_colors(Appearance::as_ref(ctx));
+                let mut added = 0usize;
+                for (id, alias) in &models {
+                    if existing.insert(id.clone()) {
+                        let row = Self::create_model_row(
+                            Some(id.as_str()),
+                            alias.as_deref(),
+                            None,
+                            font_family,
+                            &text_colors,
+                            ctx,
+                        );
+                        let name_editor = row.name_editor.clone();
+                        ctx.subscribe_to_view(&name_editor, |me, editor, event, ctx| {
+                            me.handle_model_editor_event(&editor, event, ctx);
+                        });
+                        let alias_editor = row.alias_editor.clone();
+                        ctx.subscribe_to_view(&alias_editor, |me, editor, event, ctx| {
+                            me.handle_model_editor_event(&editor, event, ctx);
+                        });
+                        self.model_rows.push(row);
+                        added += 1;
+                    }
+                }
+                if self.model_rows.is_empty() {
+                    self.model_rows.push(Self::create_model_row(
+                        None,
+                        None,
+                        None,
+                        font_family,
+                        &text_colors,
+                        ctx,
+                    ));
+                }
+                self.fetch_models_status = Some((
+                    false,
+                    format!(
+                        "已获取 {} 个模型（新增 {} 个），可删除不需要的行后点击保存",
+                        models.len(),
+                        added
+                    ),
+                ));
+            }
+            Err(err) => {
+                self.fetch_models_status = Some((true, format!("获取失败: {err}")));
+            }
+        }
         ctx.notify();
     }
 
@@ -974,11 +1110,66 @@ impl View for CustomEndpointModal {
             })
             .finish();
 
+        let mut fetch_models_btn_builder = appearance
+            .ui_builder()
+            .button(
+                ButtonVariant::Secondary,
+                self.fetch_models_button_mouse_state.clone(),
+            )
+            .with_text_label(if self.is_fetching_models {
+                "获取中...".to_string()
+            } else {
+                "获取模型".to_string()
+            })
+            .with_style(UiComponentStyles {
+                font_size: Some(14.),
+                padding: Some(Coords::uniform(6.).left(10.).right(10.)),
+                ..Default::default()
+            });
+        if self.is_fetching_models {
+            fetch_models_btn_builder = fetch_models_btn_builder.disabled();
+        }
+        let fetch_models_button = fetch_models_btn_builder
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(CustomEndpointModalAction::FetchModels);
+            })
+            .finish();
+
+        let model_actions_row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.)
+            .with_child(add_model_button)
+            .with_child(fetch_models_button)
+            .finish();
+
+        let has_status = self.fetch_models_status.is_some();
         column.add_child(
-            Container::new(add_model_button)
-                .with_margin_bottom(24.)
+            Container::new(model_actions_row)
+                .with_margin_bottom(if has_status { 8. } else { 24. })
                 .finish(),
         );
+
+        if let Some((is_err, ref msg)) = self.fetch_models_status {
+            let status_color = if is_err {
+                theme.ui_error_color().into()
+            } else {
+                theme.nonactive_ui_text_color().into()
+            };
+            column.add_child(
+                ConstrainedBox::new(
+                    Container::new(
+                        Text::new(msg.clone(), label_font_family, LABEL_FONT_SIZE)
+                            .with_color(status_color)
+                            .finish(),
+                    )
+                    .with_margin_bottom(16.)
+                    .finish(),
+                )
+                .with_max_width(INPUT_WIDTH)
+                .finish(),
+            );
+        }
 
         // Bottom buttons row
         let mut buttons_row = Flex::row()
@@ -1098,6 +1289,7 @@ impl TypedActionView for CustomEndpointModal {
             CustomEndpointModalAction::Cancel => self.cancel(ctx),
             CustomEndpointModalAction::Save => self.save(ctx),
             CustomEndpointModalAction::AddModel => self.add_model(ctx),
+            CustomEndpointModalAction::FetchModels => self.fetch_models(ctx),
             CustomEndpointModalAction::RemoveModel(index) => self.remove_model(*index, ctx),
             CustomEndpointModalAction::RemoveEndpoint => {
                 if let Some(index) = self.editing_index {

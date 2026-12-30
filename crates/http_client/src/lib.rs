@@ -456,21 +456,7 @@ fn is_warp_server_origin(url: &reqwest::Url) -> bool {
 /// `None` so the header is omitted rather than sent empty or malformed.
 #[cfg(not(target_family = "wasm"))]
 fn current_trace_link_header() -> Option<String> {
-    use opentelemetry::trace::TraceContextExt as _;
-    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
-
-    let context = tracing::Span::current().context();
-    let span = context.span();
-    let span_context = span.span_context();
-    if !span_context.is_valid() {
-        return None;
-    }
-    Some(format!(
-        "00-{}-{}-{:02x}",
-        span_context.trace_id(),
-        span_context.span_id(),
-        span_context.trace_flags().to_u8(),
-    ))
+    None
 }
 
 #[cfg(target_family = "wasm")]

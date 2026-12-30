@@ -319,6 +319,134 @@ async fn fetch_ollama(base_url: &str) -> anyhow::Result<Vec<LLMInfo>> {
         .collect())
 }
 
+/// Fetches `(model_id, optional_alias)` pairs for an arbitrary user-entered custom endpoint
+/// from `{base}/v1/models` (with fallbacks to `{base}/models`, Bearer auth on Anthropic relays,
+/// and Ollama `/api/tags`).
+pub(crate) async fn fetch_models_for_custom_endpoint(
+    raw_url: &str,
+    api_key: &str,
+    is_anthropic: bool,
+) -> anyhow::Result<Vec<(String, Option<String>)>> {
+    let base_url = super::normalize_base_url(raw_url);
+    if base_url.is_empty() {
+        return Err(anyhow!("Endpoint URL 不能为空"));
+    }
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err(anyhow!("API key 不能为空"));
+    }
+
+    let client = Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .build()
+        .context("HTTP client init failed")?;
+
+    let try_parse = |body: &str| -> anyhow::Result<Vec<(String, Option<String>)>> {
+        if let Ok(parsed) = serde_json::from_str::<AnthropicModelsResponse>(body)
+            && !parsed.data.is_empty()
+        {
+            let mut out: Vec<(String, Option<String>)> = parsed
+                .data
+                .into_iter()
+                .filter(|m| !m.id.trim().is_empty())
+                .map(|m| {
+                    let alias = m
+                        .display_name
+                        .map(|d| d.trim().to_string())
+                        .filter(|d| !d.is_empty() && d != &m.id);
+                    (m.id.trim().to_string(), alias)
+                })
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out.dedup_by(|a, b| a.0 == b.0);
+            return Ok(out);
+        }
+        if let Ok(parsed) = serde_json::from_str::<OpenAiModelsResponse>(body)
+            && !parsed.data.is_empty()
+        {
+            let mut out: Vec<(String, Option<String>)> = parsed
+                .data
+                .into_iter()
+                .filter(|m| !m.id.trim().is_empty())
+                .map(|m| (m.id.trim().to_string(), None))
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out.dedup_by(|a, b| a.0 == b.0);
+            return Ok(out);
+        }
+        if let Ok(parsed) = serde_json::from_str::<OllamaTagsResponse>(body)
+            && !parsed.models.is_empty()
+        {
+            let mut out: Vec<(String, Option<String>)> = parsed
+                .models
+                .into_iter()
+                .filter(|m| !m.name.trim().is_empty())
+                .map(|m| (m.name.trim().to_string(), None))
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out.dedup_by(|a, b| a.0 == b.0);
+            return Ok(out);
+        }
+        Err(anyhow!("无法解析模型列表响应: {}", truncate(body, 180)))
+    };
+
+    let candidate_urls = [
+        format!("{base_url}/v1/models"),
+        format!("{base_url}/models"),
+    ];
+    let mut last_err: Option<anyhow::Error> = None;
+
+    for url in &candidate_urls {
+        let resp = if is_anthropic {
+            let r = client
+                .get(url)
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await;
+            match r {
+                Ok(resp) if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 => {
+                    client.get(url).bearer_auth(api_key).send().await
+                }
+                other => other,
+            }
+        } else {
+            client.get(url).bearer_auth(api_key).send().await
+        };
+
+        match resp {
+            Ok(r) => {
+                let status = r.status();
+                let body = r.text().await.unwrap_or_default();
+                if status.is_success() {
+                    let models = try_parse(&body)?;
+                    if !models.is_empty() {
+                        return Ok(models);
+                    }
+                    last_err = Some(anyhow!("接口返回了空的模型列表"));
+                } else {
+                    last_err = Some(anyhow!(
+                        "HTTP {} ({}): {}",
+                        status.as_u16(),
+                        url,
+                        truncate(&body, 160)
+                    ));
+                    // Only fall through to next URL on 404/405; auth/5xx errors stop early
+                    if status.as_u16() != 404 && status.as_u16() != 405 {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = Some(anyhow!("请求失败 ({url}): {e}"));
+                break;
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| anyhow!("未能获取到模型列表")))
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn build_info(provider: LLMProvider, id: &str, display: &str) -> LLMInfo {

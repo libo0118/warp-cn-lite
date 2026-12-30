@@ -1,0 +1,168 @@
+name: Build Mac App (unsigned DMG)
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Build channel (oss = no Sentry / external deps)'
+        required: true
+        default: oss
+        type: choice
+        options:
+          - oss
+          - dev
+          - local
+      profile:
+        description: 'Build profile (release = release-lto opt-level=z; debug = fast dev build)'
+        required: true
+        default: release
+        type: choice
+        options:
+          - release
+          - debug
+      arch:
+        description: 'macOS architecture'
+        required: true
+        default: aarch64
+        type: choice
+        options:
+          - aarch64
+          - x86_64
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    name: Build macOS ${{ inputs.channel || 'oss' }} (${{ inputs.arch || 'aarch64' }})
+    runs-on: macos-15
+    timeout-minutes: 240
+
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "10.14"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.0
+        with:
+          fetch-tags: true
+
+      - name: Show runner info
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
+          df -h /
+
+      - name: Add Rust target
+        run: rustup target add ${{ inputs.arch || 'aarch64' }}-apple-darwin
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: mac-${{ inputs.arch || 'aarch64' }}-${{ inputs.channel || 'oss' }}-${{ inputs.profile || 'release' }}
+          save-if: ${{ github.ref == 'refs/heads/master' || github.ref_type == 'tag' }}
+
+      - name: Prune stale rust-cache entries
+        if: ${{ github.ref == 'refs/heads/master' || github.ref_type == 'tag' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          PREFIX="v0-rust-mac-${{ inputs.arch || 'aarch64' }}-${{ inputs.channel || 'oss' }}-${{ inputs.profile || 'release' }}-"
+          REPO="${{ github.repository }}"
+          IDS=$(gh api "repos/${REPO}/actions/caches?key=${PREFIX}&per_page=100" \
+            --jq '.actions_caches | sort_by(.last_accessed_at) | reverse | .[2:] | .[].id')
+          [ -z "$IDS" ] && exit 0
+          echo "$IDS" | while read -r id; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/${REPO}/actions/caches/$id" || true
+          done
+
+      - name: Install protoc & create-dmg
+        run: brew install protobuf create-dmg
+
+      - name: Install cargo-bundle
+        run: |
+          cargo install cargo-bundle \
+            --git https://github.com/burtonageo/cargo-bundle \
+            --rev ae4c76e92c08774bf54ff077b1c52e3d1cd6c16d
+
+      - name: Install cargo-about
+        run: cargo install --locked cargo-about@0.8.4
+
+      - name: Build & bundle DMG
+        run: |
+          set -eu
+          ARCH="${{ inputs.arch || 'aarch64' }}"
+          CHANNEL="${{ inputs.channel || 'oss' }}"
+          PROFILE="${{ inputs.profile || 'release' }}"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            export GIT_RELEASE_TAG="${{ github.ref_name }}"
+          fi
+          BUNDLE_ARGS=(
+            --selfsign
+            --channel "$CHANNEL"
+            --arch "$ARCH"
+            --dmg-name-suffix "$ARCH"
+          )
+          if [ "$PROFILE" = "debug" ]; then
+            BUNDLE_ARGS+=(--debug)
+          fi
+          ./script/bundle "${BUNDLE_ARGS[@]}"
+        shell: bash
+
+      - name: Locate DMG & generate SHA256
+        id: paths
+        run: |
+          set -eu
+          DMG=$(find target -maxdepth 4 -type f -name "Warp*.dmg" ! -name "rw.*" | head -n 1)
+          test -n "$DMG"
+          DIR=$(dirname "$DMG")
+          BASE=$(basename "$DMG")
+          (cd "$DIR" && shasum -a 256 "$BASE" > "${BASE}.sha256")
+          echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
+          echo "dmg_sha256=${DMG}.sha256" >> "$GITHUB_OUTPUT"
+          ls -lh "$DMG" "${DMG}.sha256"
+        shell: bash
+
+      - name: Upload DMG Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: warp-cn-lite-macos-${{ inputs.arch || 'aarch64' }}-${{ inputs.channel || 'oss' }}-${{ inputs.profile || 'release' }}
+          path: |
+            ${{ steps.paths.outputs.dmg }}
+            ${{ steps.paths.outputs.dmg_sha256 }}
+          retention-days: 14
+
+      - name: Attach DMG to GitHub Release (on tag push)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          TAG="${{ github.ref_name }}"
+          DMG="${{ steps.paths.outputs.dmg }}"
+          DMG_SHA="${{ steps.paths.outputs.dmg_sha256 }}"
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$DMG" "$DMG_SHA" --clobber
+              exit 0
+            fi
+            if gh release create "$TAG" "$DMG" "$DMG_SHA" \
+              --title "$TAG" \
+              --generate-notes 2>/tmp/gh_mac.err; then
+              exit 0
+            fi
+            sleep 5
+          done
+          cat /tmp/gh_mac.err
+          exit 1
+        shell: bash

@@ -319,21 +319,10 @@ arborium = { version = "2", default-features = false, features = [
   "lang-css",
   "lang-c",
   "lang-json",
-  "lang-jq",
-  "lang-hcl",
-  "lang-lua",
-  "lang-nix",
-  "lang-ruby",
-  "lang-php",
   "lang-toml",
   "lang-swift",
-  "lang-kotlin",
-  "lang-scala",
   "lang-powershell",
-  "lang-elixir",
   "lang-sql",
-  "lang-starlark",
-  "lang-objc",
   "lang-xml",
   "lang-vue",
   "lang-dockerfile",
@@ -374,12 +363,8 @@ web-sys = { version = "0.3.69", features = [
 # have wide browser support.  We enable all other default feature of wgpu,
 # though.
 wgpu = { version = "30.0.0", default-features = false, features = [
-  "dx12",
-  "gles",
-  "metal",
   "parking_lot",
   "std",
-  "vulkan",
   "wgsl",
 ] }
 yaml-rust = "0.4.5"
@@ -484,6 +469,9 @@ miniz_oxide.opt-level = 3
 [profile.release-lto]
 inherits = "release"
 lto = "thin"
+opt-level = "z"
+codegen-units = 16
+debug = 0
 
 # A shorthand profile for `release-lto`.
 # Windows enforces that any path is a maximum of 255 characters and
@@ -491,9 +479,6 @@ lto = "thin"
 # compiler errors. We use a shorthand to get around these issues.
 [profile.rlto]
 inherits = "release-lto"
-opt-level = "s"
-codegen-units = 16
-debug = 0
 
 # A custom release-like profile that forces debug assertions on.
 [profile.release-lto-debug_assertions]
