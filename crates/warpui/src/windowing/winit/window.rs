@@ -1350,9 +1350,14 @@ fn create_window(
         // created and the window being marked as cloaked.
         window_attributes.visible = false;
 
-        let icon = winit::window::Icon::from_resource(IDI_ICON, None);
-        window_attributes.window_icon = icon.as_ref().ok().cloned();
-        window_attributes = window_attributes.with_taskbar_icon(icon.ok());
+        let big_icon = winit::window::Icon::from_resource(IDI_ICON, None);
+        let small_icon = winit::window::Icon::from_resource(
+            IDI_ICON,
+            Some(winit::dpi::PhysicalSize::new(16, 16)),
+        )
+        .or_else(|_| winit::window::Icon::from_resource(IDI_ICON, None));
+        window_attributes.window_icon = small_icon.ok();
+        window_attributes = window_attributes.with_taskbar_icon(big_icon.ok());
 
         // This is to make sure the bounds the caller is requesting intersects with any of the
         // monitors. We only do this on Windows b/c Windows happily renders a window outside of any
@@ -1463,6 +1468,7 @@ fn create_window(
                 );
             }
 
+            window.sync_class_icons();
             window.set_visible(true);
             window.set_ime_allowed(true);
 

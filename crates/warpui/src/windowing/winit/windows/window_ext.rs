@@ -27,6 +27,7 @@ pub trait WindowExt {
     /// cross-window tab-drag preview relies on while hovering over a target
     /// window's tab bar.
     fn set_alpha(&self, alpha: f32) -> Result<(), Error>;
+    fn sync_class_icons(&self);
 }
 
 impl WindowExt for Window {
@@ -77,5 +78,37 @@ impl WindowExt for Window {
         }
 
         Ok(())
+    }
+
+    fn sync_class_icons(&self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, SendMessageW, SetClassLongPtrW,
+            WM_GETICON,
+        };
+        let Ok(RawWindowHandle::Win32(handle)) = self
+            .window_handle()
+            .map(|window_handle| window_handle.as_raw())
+        else {
+            return;
+        };
+        let hwnd = HWND(handle.hwnd.get() as _);
+        unsafe {
+            let big =
+                SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(0))).0;
+            if big != 0 {
+                SetClassLongPtrW(hwnd, GCLP_HICON, big);
+            }
+            let small = SendMessageW(
+                hwnd,
+                WM_GETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(0)),
+            )
+            .0;
+            if small != 0 {
+                SetClassLongPtrW(hwnd, GCLP_HICONSM, small);
+            }
+        }
     }
 }

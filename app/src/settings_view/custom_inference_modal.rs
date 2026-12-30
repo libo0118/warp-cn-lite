@@ -98,7 +98,6 @@ struct FetchedModelItem {
     selected: bool,
     already_added: bool,
     checkbox_mouse_state: MouseStateHandle,
-    row_mouse_state: MouseStateHandle,
 }
 
 struct FetchedModelPickerState {
@@ -681,7 +680,6 @@ impl CustomEndpointModal {
                             selected: false,
                             already_added,
                             checkbox_mouse_state: Default::default(),
-                            row_mouse_state: Default::default(),
                         }
                     })
                     .collect();
@@ -948,22 +946,6 @@ impl CustomEndpointModal {
             for idx in filtered_indices {
                 let item = &picker.items[idx];
                 let is_checked = item.selected || item.already_added;
-                let mut cb_builder = appearance
-                    .ui_builder()
-                    .checkbox(item.checkbox_mouse_state.clone(), None)
-                    .check(is_checked);
-                if item.already_added {
-                    cb_builder = cb_builder.disabled();
-                }
-                let checkbox = cb_builder
-                    .build()
-                    .on_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(CustomEndpointModalAction::ToggleFetchedModel(
-                            idx,
-                        ));
-                    })
-                    .finish();
-
                 let mut label_text = item.id.clone();
                 if let Some(ref alias) = item.alias {
                     label_text.push_str(&format!("  ({alias})"));
@@ -972,61 +954,59 @@ impl CustomEndpointModal {
                     label_text.push_str("  [已添加]");
                 }
 
-                let row_label = Text::new(label_text, font_family, 13.)
-                    .with_color(if item.already_added {
-                        muted_color
-                    } else {
-                        active_color
-                    })
-                    .finish();
+                let mut cb_builder = appearance
+                    .ui_builder()
+                    .checkbox(item.checkbox_mouse_state.clone(), Some(14.))
+                    .with_label(warpui::ui_components::text::Span::new(label_text, Default::default()))
+                    .check(is_checked);
+                if item.already_added {
+                    cb_builder = cb_builder.disabled();
+                }
 
-                let row_inner = Container::new(
-                    Flex::row()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(10.)
-                        .with_child(checkbox)
-                        .with_child(Shrinkable::new(1., row_label).finish())
+                let checkbox_row = Container::new(
+                    cb_builder
+                        .build()
+                        .with_cursor(warpui::prelude::Cursor::PointingHand)
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(
+                                CustomEndpointModalAction::ToggleFetchedModel(idx),
+                            );
+                        })
                         .finish(),
                 )
-                .with_vertical_padding(6.)
-                .with_horizontal_padding(6.)
+                .with_vertical_padding(5.)
+                .with_horizontal_padding(8.)
                 .finish();
 
-                let row_el = warpui::elements::Hoverable::new(
-                    item.row_mouse_state.clone(),
-                    move |_| row_inner,
-                )
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(CustomEndpointModalAction::ToggleFetchedModel(idx));
-                })
-                .finish();
-
-                list_col.add_child(row_el);
+                list_col.add_child(checkbox_row);
             }
         }
 
-        let list_scroll = ConstrainedBox::new(
-            Container::new(
-                ClippedScrollable::vertical(
-                    picker.scroll_state.clone(),
-                    list_col.finish(),
-                    ScrollbarWidth::Custom(MODAL_SCROLLBAR_WIDTH),
-                    warpui::elements::Fill::Solid(muted_color),
-                    warpui::elements::Fill::Solid(active_color),
-                    warpui::elements::Fill::None,
-                )
-                .with_overlayed_scrollbar()
-                .finish(),
-            )
-            .with_border(Border::all(1.).with_border_fill(theme.outline()))
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-            .with_padding_left(4.)
-            .with_padding_right(8.)
-            .finish(),
+        let scrollable = ClippedScrollable::vertical(
+            picker.scroll_state.clone(),
+            list_col.finish(),
+            ScrollbarWidth::Custom(MODAL_SCROLLBAR_WIDTH),
+            warpui::elements::Fill::Solid(muted_color),
+            warpui::elements::Fill::Solid(active_color),
+            warpui::elements::Fill::None,
         )
-        .with_width(INPUT_WIDTH)
-        .with_height(280.)
+        .with_overlayed_scrollbar()
+        .with_padding_start(0.)
+        .with_padding_end(0.)
+        .finish();
+
+        let list_scroll = Container::new(
+            ConstrainedBox::new(scrollable)
+                .with_width(INPUT_WIDTH - 14.)
+                .with_height(280.)
+                .finish(),
+        )
+        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+        .with_padding_left(4.)
+        .with_padding_right(8.)
+        .with_padding_top(4.)
+        .with_padding_bottom(4.)
         .finish();
 
         let back_btn = appearance

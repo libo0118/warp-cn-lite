@@ -1359,7 +1359,9 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         use warpui::platform::windows::AppBuilderExt;
-        app_builder.set_app_user_model_id(ChannelState::app_id().to_string());
+        if !warp_core::paths::is_portable_mode() {
+            app_builder.set_app_user_model_id(ChannelState::app_id().to_string());
+        }
 
         // Only use DXC for DirectX shader compilation if we're not running in a Parallels VM
         // Parallels VMs can have issues with DXC shader compilation

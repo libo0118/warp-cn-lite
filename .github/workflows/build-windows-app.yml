@@ -141,7 +141,7 @@ jobs:
           $exeName = switch ($channel) {
             'local' { 'warp.exe' }
             'dev'   { 'dev.exe' }
-            default { 'warp-oss.exe' }
+            default { 'warp.exe' }
           }
 
           $targetOut = Join-Path $PWD.Path "target\x86_64-pc-windows-msvc\$cargoProfileDir"

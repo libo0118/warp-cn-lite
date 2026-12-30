@@ -20,7 +20,7 @@
 
 1. **安装版（`WarpOssSetup.exe`）**：标准 Windows 安装程序（带右键菜单/PATH 选项）；覆盖安装或卸载重装均**保留用户配置与历史数据**（已移除卸载删除用户数据目录行为）。
 2. **真绿色便携版（`WarpOss-x64-portable.zip`）**：
-   * 解压后双击 `warp-oss.exe` 即可运行，**零注册表写入、不污染 `%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%`**。
+   * 解压后双击 `warp.exe` 即可运行，**零注册表写入、不污染 `%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%`**。
    * 程序检测到同级存在 `portable` 标记文件（或环境变量 `WARP_PORTABLE_DIR`）时，自动将所有配置、历史数据库、本地加密凭据、日志、主题与 `.mcp.json` 存入同级 `data\` 目录（首次运行自动创建）。
    * **无损升级**：压缩包内不含 `data\` 目录，后期升级只需将新版 ZIP 直接解压覆盖旧目录即可，**绝不覆盖任何个人数据**。
    * 注：Windows 加密凭据使用系统 DPAPI 保护，在本机原 Windows 账号下升级/搬移目录完全保留；若拷贝到另一台电脑，只需重新填入一次 API Key 即可。
