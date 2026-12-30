@@ -1,10 +1,11 @@
 use ::ai::api_keys::{CustomEndpoint, CustomEndpointSchema, validate_custom_endpoint_url};
 use warp_editor::editor::NavigationKey;
+use warp_core::ui::theme::color::internal_colors;
 use warpui::elements::{
-    Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, MainAxisSize, MouseStateHandle,
-    ParentElement, Radius, SavePosition, ScrollTarget, ScrollToPositionMode, ScrollbarWidth,
-    Shrinkable, Stack, Text,
+    Align, Border, ChildView, Clipped, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox,
+    Container, CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, Hoverable, MainAxisSize,
+    MouseStateHandle, ParentElement, Radius, SavePosition, ScrollTarget, ScrollToPositionMode,
+    ScrollbarWidth, Shrinkable, Stack, Text,
 };
 use warpui::fonts::FamilyId;
 use warpui::ui_components::button::ButtonVariant;
@@ -934,42 +935,108 @@ impl CustomEndpointModal {
                 .finish(),
             );
         } else {
+            let accent_fill = theme.accent();
+            let check_icon_color: warp_core::ui::theme::Fill = theme.background().into();
+            let outline_fill = theme.outline();
+            let row_highlight = internal_colors::fg_overlay_1(theme);
+
             for idx in filtered_indices {
                 let item = &picker.items[idx];
-                let mut label_text = if let Some(ref alias) = item.alias {
-                    format!("{alias}  ({id})", id = item.id)
-                } else {
-                    item.id.clone()
+                let is_selected = item.selected;
+                let primary_text = item
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| item.id.clone());
+                let secondary_text = {
+                    let mut parts = Vec::new();
+                    if item.alias.is_some() {
+                        parts.push(format!("({})", item.id));
+                    }
+                    if item.already_added && item.selected {
+                        parts.push("[已启用]".to_string());
+                    }
+                    parts.join("  ")
                 };
-                if item.already_added && item.selected {
-                    label_text.push_str("  [已启用]");
-                }
 
-                let cb_builder = appearance
-                    .ui_builder()
-                    .checkbox(item.checkbox_mouse_state.clone(), Some(14.))
-                    .with_label(warpui::ui_components::text::Span::new(
-                        label_text,
-                        Default::default(),
-                    ))
-                    .check(item.selected);
+                let row_el = Hoverable::new(item.checkbox_mouse_state.clone(), move |state| {
+                    let check_box = if is_selected {
+                        ConstrainedBox::new(
+                            Container::new(
+                                Align::new(
+                                    ConstrainedBox::new(
+                                        Icon::Check
+                                            .to_warpui_icon(check_icon_color)
+                                            .finish(),
+                                    )
+                                    .with_width(10.)
+                                    .with_height(10.)
+                                    .finish(),
+                                )
+                                .finish(),
+                            )
+                            .with_background(accent_fill)
+                            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(3.)))
+                            .finish(),
+                        )
+                        .with_width(14.)
+                        .with_height(14.)
+                        .finish()
+                    } else {
+                        ConstrainedBox::new(
+                            Container::new(Empty::new().finish())
+                                .with_border(Border::all(1.).with_border_fill(outline_fill))
+                                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(3.)))
+                                .finish(),
+                        )
+                        .with_width(14.)
+                        .with_height(14.)
+                        .finish()
+                    };
 
-                let checkbox_row = Container::new(
-                    cb_builder
-                        .build()
-                        .with_cursor(warpui::prelude::Cursor::PointingHand)
-                        .on_click(move |ctx, _, _| {
-                            ctx.dispatch_typed_action(
-                                CustomEndpointModalAction::ToggleFetchedModel(idx),
-                            );
-                        })
-                        .finish(),
-                )
-                .with_vertical_padding(5.)
-                .with_horizontal_padding(8.)
+                    let mut text_row = Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(6.)
+                        .with_child(
+                            Text::new(primary_text.clone(), font_family, 13.)
+                                .with_color(active_color)
+                                .finish(),
+                        );
+                    if !secondary_text.is_empty() {
+                        text_row = text_row.with_child(
+                            Text::new(secondary_text.clone(), font_family, 12.)
+                                .with_color(muted_color)
+                                .finish(),
+                        );
+                    }
+
+                    let mut row_container = Container::new(
+                        Flex::row()
+                            .with_main_axis_size(MainAxisSize::Max)
+                            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                            .with_spacing(10.)
+                            .with_child(check_box)
+                            .with_child(
+                                Shrinkable::new(1., Clipped::new(text_row.finish()).finish())
+                                    .finish(),
+                            )
+                            .finish(),
+                    )
+                    .with_vertical_padding(6.)
+                    .with_horizontal_padding(8.)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+
+                    if is_selected || state.is_hovered() {
+                        row_container = row_container.with_background(row_highlight);
+                    }
+                    row_container.finish()
+                })
+                .with_cursor(warpui::prelude::Cursor::PointingHand)
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(CustomEndpointModalAction::ToggleFetchedModel(idx));
+                })
                 .finish();
 
-                list_col.add_child(checkbox_row);
+                list_col.add_child(row_el);
             }
         }
 
@@ -987,10 +1054,13 @@ impl CustomEndpointModal {
         .finish();
 
         let list_scroll = Container::new(
-            ConstrainedBox::new(scrollable)
-                .with_width(INPUT_WIDTH - 14.)
-                .with_height(280.)
-                .finish(),
+            Clipped::new(
+                ConstrainedBox::new(scrollable)
+                    .with_width(INPUT_WIDTH - 14.)
+                    .with_height(280.)
+                    .finish(),
+            )
+            .finish(),
         )
         .with_border(Border::all(1.).with_border_fill(theme.outline()))
         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
@@ -1617,6 +1687,9 @@ impl View for CustomEndpointModal {
         .finish();
         let buttons_row = SavePosition::new(
             Container::new(buttons_row.finish())
+                .with_margin_top(8.)
+                .with_padding_top(12.)
+                .with_border(Border::top(1.).with_border_fill(theme.outline()))
                 .with_margin_right(SCROLL_CONTENT_RIGHT_MARGIN)
                 .finish(),
             ACTIONS_POSITION_ID,
@@ -1631,7 +1704,9 @@ impl View for CustomEndpointModal {
         outer_stack.add_child(
             Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(Shrinkable::new(1., scrollable_content).finish())
+                .with_child(
+                    Shrinkable::new(1., Clipped::new(scrollable_content).finish()).finish(),
+                )
                 .with_child(buttons_row)
                 .finish(),
         );

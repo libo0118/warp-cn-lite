@@ -1672,7 +1672,7 @@ impl WarpAgentPageView {
                 let window_id = ctx.window_id();
                 crate::ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
                     let toast = crate::view_components::DismissibleToast::success(
-                        "Endpoint added".to_string(),
+                        "已添加供应商".to_string(),
                     );
                     toast_stack.add_ephemeral_toast(toast, window_id, ctx);
                 });
@@ -1717,7 +1717,7 @@ impl WarpAgentPageView {
                 let window_id = ctx.window_id();
                 crate::ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
                     let toast = crate::view_components::DismissibleToast::success(
-                        "Endpoint saved".to_string(),
+                        "已保存供应商".to_string(),
                     );
                     toast_stack.add_ephemeral_toast(toast, window_id, ctx);
                 });
@@ -1744,8 +1744,7 @@ impl WarpAgentPageView {
             return;
         }
         let endpoint = ApiKeyManager::as_ref(ctx)
-            .keys()
-            .custom_endpoints
+            .custom_endpoints()
             .get(index)
             .cloned();
         let Some(endpoint) = endpoint else {
@@ -1764,6 +1763,7 @@ impl WarpAgentPageView {
             .update(ctx, |dialog, ctx| {
                 dialog.show(index, endpoint.name.clone(), model_labels, ctx);
             });
+        ctx.emit(WarpAgentPageEvent::ShowModal);
         ctx.notify();
     }
 
@@ -1779,6 +1779,7 @@ impl WarpAgentPageView {
                     .update(ctx, |dialog, ctx| {
                         dialog.hide(ctx);
                     });
+                ctx.emit(WarpAgentPageEvent::HideModal);
                 ctx.notify();
             }
             RemoveCustomEndpointConfirmationDialogEvent::Confirm(index) => {
@@ -1800,12 +1801,13 @@ impl WarpAgentPageView {
                     .update(ctx, |dialog, ctx| {
                         dialog.hide(ctx);
                     });
+                ctx.emit(WarpAgentPageEvent::HideModal);
                 self.sync_custom_endpoint_buttons(ctx);
 
                 let window_id = ctx.window_id();
                 crate::ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
                     let toast = crate::view_components::DismissibleToast::success(
-                        "Endpoint removed".to_string(),
+                        "已删除供应商".to_string(),
                     );
                     toast_stack.add_ephemeral_toast(toast, window_id, ctx);
                 });
