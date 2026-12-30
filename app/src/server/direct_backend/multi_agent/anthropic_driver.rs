@@ -70,13 +70,59 @@ pub async fn call_streaming(
         .collect::<anyhow::Result<_>>()?;
 
     let system = super::compose_system_prompt(SYSTEM_PROMPT, mcp);
+    let (max_tokens, thinking) = match provider
+        .reasoning_effort
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") | Some("none") | Some("off") | Some("disabled") => {
+            (DEFAULT_MAX_TOKENS, None)
+        }
+        Some("minimal") | Some("low") => (
+            8192,
+            Some(AnthropicThinking {
+                r#type: "enabled",
+                budget_tokens: 2048,
+            }),
+        ),
+        Some("medium") | Some("med") => (
+            16384,
+            Some(AnthropicThinking {
+                r#type: "enabled",
+                budget_tokens: 8192,
+            }),
+        ),
+        Some("high") => (
+            24576,
+            Some(AnthropicThinking {
+                r#type: "enabled",
+                budget_tokens: 16384,
+            }),
+        ),
+        Some("xhigh") | Some("extra_high") | Some("extra-high") | Some("max") => (
+            40960,
+            Some(AnthropicThinking {
+                r#type: "enabled",
+                budget_tokens: 32768,
+            }),
+        ),
+        Some(_) => (
+            16384,
+            Some(AnthropicThinking {
+                r#type: "enabled",
+                budget_tokens: 8192,
+            }),
+        ),
+    };
     let body = AnthropicRequest {
         model: &provider.model_id,
-        max_tokens: DEFAULT_MAX_TOKENS,
+        max_tokens,
         system: &system,
         messages,
         tools,
         stream: true,
+        thinking,
     };
 
     let url = format!("{}/v1/messages", provider.base_url);
@@ -433,6 +479,12 @@ fn project_messages(turns: &[NormalizedTurn]) -> Vec<Value> {
 }
 
 #[derive(Serialize)]
+struct AnthropicThinking {
+    r#type: &'static str,
+    budget_tokens: u32,
+}
+
+#[derive(Serialize)]
 struct AnthropicRequest<'a> {
     model: &'a str,
     max_tokens: u32,
@@ -440,6 +492,8 @@ struct AnthropicRequest<'a> {
     messages: Vec<Value>,
     tools: Vec<ToolSpec<'a>>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<AnthropicThinking>,
 }
 
 #[derive(Serialize)]

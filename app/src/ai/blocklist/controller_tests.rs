@@ -975,7 +975,9 @@ fn passive_suggestions_request_params_scope_member_byo_credentials_by_the_window
                     api_key: "endpoint-key".to_string(),
                     models: vec![("member-model".to_string(), None, None)],
                     schema: Default::default(),
-                },
+                
+        model_metadata: Default::default(),
+    },
                 ctx,
             );
             manager.set_aws_credentials_state(

@@ -78,10 +78,14 @@ static TAB_CONFIGS: LazyLock<Vec<InlineMenuTabConfig<InlineModelSelectorTab>>> =
     LazyLock::new(|| {
         let mut configs = vec![InlineMenuTabConfig {
             id: InlineModelSelectorTab::BaseAgent,
-            label: "Base".to_string(),
+            label: if cfg!(feature = "warp_platform") {
+                "Base".to_string()
+            } else {
+                "模型列表".to_string()
+            },
             filters: HashSet::from([QueryFilter::BaseModels]),
         }];
-        if FeatureFlag::InlineMenuHeaders.is_enabled() {
+        if cfg!(feature = "warp_platform") && FeatureFlag::InlineMenuHeaders.is_enabled() {
             configs.push(InlineMenuTabConfig {
                 id: InlineModelSelectorTab::FullTerminalUse,
                 label: "Full Terminal Use".to_string(),
@@ -160,7 +164,14 @@ impl InlineModelSelectorView {
 
         let menu_view = if FeatureFlag::InlineMenuHeaders.is_enabled() {
             let manage_defaults_button = ctx.add_view(|_| {
-                ActionButton::new("Manage defaults", ManageDefaultsTheme)
+                ActionButton::new(
+                    if cfg!(feature = "warp_platform") {
+                        "Manage defaults"
+                    } else {
+                        "管理供应商"
+                    },
+                    ManageDefaultsTheme,
+                )
                     .with_icon(Icon::Settings)
                     .with_size(ButtonSize::Small)
                     .on_click(|ctx| {

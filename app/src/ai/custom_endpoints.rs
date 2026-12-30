@@ -184,6 +184,7 @@ pub(crate) fn remove(index: usize, ctx: &mut AppContext) -> anyhow::Result<()> {
 }
 
 fn definition_from_params(params: CustomEndpointParams) -> CustomEndpointDefinition {
+    let model_metadata = params.model_metadata;
     CustomEndpointDefinition {
         name: params.name,
         base_url: params.url,
@@ -191,12 +192,21 @@ fn definition_from_params(params: CustomEndpointParams) -> CustomEndpointDefinit
         models: params
             .models
             .into_iter()
-            .map(|(name, alias, config_key)| CustomEndpointModel {
-                name,
-                alias,
-                config_key: config_key
-                    .filter(|key| !key.trim().is_empty())
-                    .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            .map(|(name, alias, config_key)| {
+                let meta = model_metadata
+                    .get(name.trim())
+                    .cloned()
+                    .unwrap_or_default();
+                CustomEndpointModel {
+                    name,
+                    alias,
+                    config_key: config_key
+                        .filter(|key| !key.trim().is_empty())
+                        .unwrap_or_else(|| Uuid::new_v4().to_string()),
+                    reasoning_levels: meta.reasoning_levels,
+                    default_reasoning_level: meta.default_reasoning_level,
+                    context_window: meta.context_window,
+                }
             })
             .collect(),
     }

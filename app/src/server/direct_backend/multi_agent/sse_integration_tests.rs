@@ -16,6 +16,8 @@ fn provider(kind: DirectProviderKind, base_url: String, model_id: &str) -> Resol
         api_key: "test-key".into(),
         base_url,
         model_id: model_id.into(),
+    
+        reasoning_effort: None,
     }
 }
 

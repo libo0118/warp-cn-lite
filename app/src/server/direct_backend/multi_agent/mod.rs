@@ -407,9 +407,10 @@ pub fn run(request: &api::Request) -> AIOutputStream<api::ResponseEvent> {
     };
 
     log::info!(
-        "DirectBackend run: provider={:?} model={} turns={} mcp_servers={} existing_task={}",
+        "DirectBackend run: provider={:?} model={} reasoning_effort={:?} turns={} mcp_servers={} existing_task={}",
         provider.kind,
         provider.model_id,
+        provider.reasoning_effort,
         decoded.turns.len(),
         decoded.mcp_context.as_ref().map(|m| m.servers.len()).unwrap_or(0),
         decoded.existing_task_id.is_some(),
@@ -592,7 +593,8 @@ fn resolve_from_custom_providers(
     let target = selected_model.map(str::trim).filter(|s| !s.is_empty() && *s != "auto");
 
     let build = |p: &api::request::settings::custom_model_providers::CustomModelProvider,
-                 m: &api::request::settings::custom_model_providers::CustomModel|
+                 m: &api::request::settings::custom_model_providers::CustomModel,
+                 reasoning_effort: Option<String>|
      -> Option<ResolvedProvider> {
         let api_key = p.api_key.trim();
         let base_url = super::normalize_base_url(&p.base_url);
@@ -609,14 +611,21 @@ fn resolve_from_custom_providers(
             api_key: api_key.to_owned(),
             base_url,
             model_id: slug.to_owned(),
+            reasoning_effort,
         })
     };
 
     if let Some(target_id) = target {
+        let (match_key, reasoning_effort) = match target_id.split_once("@reasoning:") {
+            Some((k, effort)) if !effort.trim().is_empty() => {
+                (k.trim(), Some(effort.trim().to_owned()))
+            }
+            _ => (target_id, None),
+        };
         for p in &custom.providers {
             for m in &p.models {
-                if m.config_key == target_id || m.slug == target_id {
-                    if let Some(resolved) = build(p, m) {
+                if m.config_key == match_key || m.slug == match_key {
+                    if let Some(resolved) = build(p, m, reasoning_effort.clone()) {
                         return Some(resolved);
                     }
                 }
@@ -627,7 +636,7 @@ fn resolve_from_custom_providers(
     if !require_exact_match {
         for p in &custom.providers {
             for m in &p.models {
-                if let Some(resolved) = build(p, m) {
+                if let Some(resolved) = build(p, m, None) {
                     return Some(resolved);
                 }
             }
@@ -686,6 +695,7 @@ fn resolve_from_snapshot() -> Option<ResolvedProvider> {
             api_key: api_key.to_string(),
             base_url,
             model_id,
+            reasoning_effort: None,
         });
     }
     None
@@ -720,6 +730,7 @@ fn resolve_from_env() -> Option<ResolvedProvider> {
         api_key,
         base_url,
         model_id,
+        reasoning_effort: None,
     })
 }
 

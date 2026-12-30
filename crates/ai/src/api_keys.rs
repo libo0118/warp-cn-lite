@@ -411,6 +411,17 @@ fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
+pub struct CustomEndpointModelMetadata {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct CustomEndpointModel {
     pub name: String,
     pub alias: Option<String>,
@@ -418,6 +429,12 @@ pub struct CustomEndpointModel {
     /// as the `CustomModelProviders.providers[*].models[*].config_key` on the request wire.
     /// Generated as a UUIDv4 at model creation.
     pub config_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 impl CustomEndpointModel {
@@ -607,13 +624,14 @@ pub struct ApiKeyManager {
     grok_secure_storage_write_version: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CustomEndpointParams {
     pub name: String,
     pub url: String,
     pub api_key: String,
     pub models: Vec<(String, Option<String>, Option<String>)>,
     pub schema: CustomEndpointSchema,
+    pub model_metadata: HashMap<String, CustomEndpointModelMetadata>,
 }
 fn provider_credential_action(is_present: bool) -> ProviderCredentialTelemetryAction {
     if is_present {
@@ -998,6 +1016,7 @@ impl ApiKeyManager {
             api_key,
             models,
             schema,
+            model_metadata,
         } = params;
         self.keys.custom_endpoints.push(CustomEndpoint {
             name,
@@ -1006,12 +1025,21 @@ impl ApiKeyManager {
             schema,
             models: models
                 .into_iter()
-                .map(|(name, alias, config_key)| CustomEndpointModel {
-                    name,
-                    alias,
-                    config_key: config_key
-                        .filter(|k| !k.is_empty())
-                        .unwrap_or_else(|| Uuid::new_v4().to_string()),
+                .map(|(name, alias, config_key)| {
+                    let meta = model_metadata
+                        .get(name.trim())
+                        .cloned()
+                        .unwrap_or_default();
+                    CustomEndpointModel {
+                        name,
+                        alias,
+                        config_key: config_key
+                            .filter(|k| !k.is_empty())
+                            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+                        reasoning_levels: meta.reasoning_levels,
+                        default_reasoning_level: meta.default_reasoning_level,
+                        context_window: meta.context_window,
+                    }
                 })
                 .collect(),
         });
@@ -1037,6 +1065,7 @@ impl ApiKeyManager {
             api_key,
             models,
             schema,
+            model_metadata,
         } = params;
         self.keys.custom_endpoints[index] = CustomEndpoint {
             name,
@@ -1045,12 +1074,21 @@ impl ApiKeyManager {
             schema,
             models: models
                 .into_iter()
-                .map(|(name, alias, config_key)| CustomEndpointModel {
-                    name,
-                    alias,
-                    config_key: config_key
-                        .filter(|k| !k.is_empty())
-                        .unwrap_or_else(|| Uuid::new_v4().to_string()),
+                .map(|(name, alias, config_key)| {
+                    let meta = model_metadata
+                        .get(name.trim())
+                        .cloned()
+                        .unwrap_or_default();
+                    CustomEndpointModel {
+                        name,
+                        alias,
+                        config_key: config_key
+                            .filter(|k| !k.is_empty())
+                            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+                        reasoning_levels: meta.reasoning_levels,
+                        default_reasoning_level: meta.default_reasoning_level,
+                        context_window: meta.context_window,
+                    }
                 })
                 .collect(),
         };

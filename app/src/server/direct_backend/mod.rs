@@ -38,6 +38,7 @@ pub struct ResolvedProvider {
     pub api_key: String,
     pub base_url: String,
     pub model_id: String,
+    pub reasoning_effort: Option<String>,
 }
 
 /// Trait every provider client implements. Mirrors the three "simple LLM"
@@ -123,6 +124,7 @@ fn resolve_from_env() -> Option<ResolvedProvider> {
         api_key,
         base_url,
         model_id,
+        reasoning_effort: None,
     })
 }
 
@@ -163,6 +165,7 @@ fn resolve(config: &DirectBackendConfig, api_keys: &ApiKeyManager) -> Option<Res
                 api_key,
                 base_url: pick_base_url(kind, overrides),
                 model_id: pick_model_id(kind, overrides),
+                reasoning_effort: None,
             });
         }
     }
@@ -186,6 +189,7 @@ fn resolve(config: &DirectBackendConfig, api_keys: &ApiKeyManager) -> Option<Res
                 api_key: key.to_owned(),
                 base_url: url,
                 model_id: model.name.trim().to_owned(),
+                reasoning_effort: None,
             });
         }
     }

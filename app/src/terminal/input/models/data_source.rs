@@ -72,7 +72,11 @@ impl InlineMenuAction for AcceptModel {
                 key: "enter".to_owned(),
                 ..Default::default()
             }),
-            MessageItem::text(" to select"),
+            MessageItem::text(if cfg!(feature = "warp_platform") {
+                " to select"
+            } else {
+                " 切换模型"
+            }),
             MessageItem::keystroke(if OperatingSystem::get().is_mac() {
                 Keystroke {
                     key: "enter".to_owned(),
@@ -87,7 +91,11 @@ impl InlineMenuAction for AcceptModel {
                     ..Default::default()
                 }
             }),
-            MessageItem::text(" select and save to profile"),
+            MessageItem::text(if cfg!(feature = "warp_platform") {
+                " select and save to profile"
+            } else {
+                " 设为默认"
+            }),
         ];
 
         if args.inline_menu_model.tab_configs().len() > 1 {
@@ -105,7 +113,11 @@ impl InlineMenuAction for AcceptModel {
                     key: "escape".to_owned(),
                     ..Default::default()
                 }),
-                MessageItem::text(" to dismiss"),
+                MessageItem::text(if cfg!(feature = "warp_platform") {
+                    " to dismiss"
+                } else {
+                    " 关闭"
+                }),
             ],
             |ctx| {
                 ctx.dispatch_typed_action(
@@ -380,6 +392,7 @@ struct ModelSearchItem {
     score: OrderedFloat<f64>,
     manage_api_key_mouse_state: MouseStateHandle,
     reasoning_level: Option<String>,
+    context_window_max: Option<u32>,
     discount_percentage: Option<f32>,
 }
 
@@ -431,6 +444,7 @@ impl ModelSearchItem {
             score: choice.score,
             manage_api_key_mouse_state: Default::default(),
             reasoning_level: llm.reasoning_level(),
+            context_window_max: (llm.context_window.max > 0).then_some(llm.context_window.max),
             discount_percentage: llm.discount_percentage,
         }
     }
@@ -594,6 +608,95 @@ impl SearchItem for ModelSearchItem {
 
         let appearance = crate::appearance::Appearance::as_ref(app);
         let theme = appearance.theme();
+
+        if !cfg!(feature = "warp_platform") {
+            let font_size = inline_styles::font_size(appearance);
+            let main_color = theme.active_ui_text_color().into();
+            let sub_color = theme.nonactive_ui_text_color().into();
+
+            let mut col = Flex::column()
+                .with_cross_axis_alignment(warpui::prelude::CrossAxisAlignment::Start)
+                .with_spacing(8.)
+                .with_child(
+                    Text::new(
+                        self.display_text.clone(),
+                        appearance.ui_font_family(),
+                        font_size + 1.,
+                    )
+                    .with_color(main_color)
+                    .finish(),
+                );
+
+            if let Some(desc) = &self.description
+                && !desc.trim().is_empty()
+            {
+                col = col.with_child(
+                    Text::new(desc.clone(), appearance.ui_font_family(), font_size - 1.)
+                        .with_color(sub_color)
+                        .finish(),
+                );
+            }
+            if let Some(level) = &self.reasoning_level {
+                let short = crate::ai::llms::format_reasoning_level_short(level);
+                let label = if short == *level {
+                    format!("思考等级: {level}")
+                } else {
+                    format!("思考等级: {short} ({level})")
+                };
+                col = col.with_child(
+                    Text::new(label, appearance.ui_font_family(), font_size - 1.)
+                        .with_color(sub_color)
+                        .finish(),
+                );
+            }
+            if let Some(cw) = self.context_window_max {
+                let cw_label = if cw >= 1000 {
+                    format!("上下文窗口: {}K tokens", cw / 1000)
+                } else {
+                    format!("上下文窗口: {cw} tokens")
+                };
+                col = col.with_child(
+                    Text::new(cw_label, appearance.ui_font_family(), font_size - 1.)
+                        .with_color(sub_color)
+                        .finish(),
+                );
+            }
+
+            let manage_button = appearance
+                .ui_builder()
+                .button(
+                    ButtonVariant::Outlined,
+                    self.manage_api_key_mouse_state.clone(),
+                )
+                .with_text_label("管理供应商".to_string())
+                .with_style(UiComponentStyles {
+                    height: Some(26.),
+                    padding: Some(Coords {
+                        top: 2.,
+                        bottom: 2.,
+                        left: 10.,
+                        right: 10.,
+                    }),
+                    ..Default::default()
+                })
+                .with_cursor(Some(Cursor::PointingHand))
+                .build()
+                .on_click(|ctx, _, _| {
+                    ctx.dispatch_typed_action(WorkspaceAction::ShowSettingsPageWithSearch {
+                        search_query: String::new(),
+                        section: Some(SettingsSection::WarpAgent),
+                    });
+                })
+                .finish();
+
+            col = col.with_child(Container::new(manage_button).with_margin_top(4.).finish());
+
+            return Some(
+                ConstrainedBox::new(col.finish())
+                    .with_width(model_specs_width(app))
+                    .finish(),
+            );
+        }
 
         // Custom auto models get an informational blurb instead of spec bars.
         if self.is_custom_router {

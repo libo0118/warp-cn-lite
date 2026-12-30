@@ -283,7 +283,9 @@ fn endpoint_with_keys(
                 name: (*n).into(),
                 alias: a.map(|s| s.into()),
                 config_key: (*cfg).into(),
-            })
+            
+        ..Default::default()
+    })
             .collect(),
     }
 }
@@ -700,6 +702,8 @@ fn display_label_uses_alias_when_present() {
         name: "raw-name".into(),
         alias: Some("My Alias".into()),
         config_key: "k".into(),
+    
+        ..Default::default()
     };
     assert_eq!(m.display_label(), "My Alias");
 }
@@ -710,6 +714,8 @@ fn display_label_falls_back_to_name_when_alias_missing() {
         name: "raw-name".into(),
         alias: None,
         config_key: "k".into(),
+    
+        ..Default::default()
     };
     assert_eq!(m.display_label(), "raw-name");
 }
@@ -720,6 +726,8 @@ fn display_label_falls_back_to_name_when_alias_is_whitespace() {
         name: "raw-name".into(),
         alias: Some("   ".into()),
         config_key: "k".into(),
+    
+        ..Default::default()
     };
     assert_eq!(m.display_label(), "raw-name");
 }

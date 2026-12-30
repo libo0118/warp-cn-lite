@@ -1027,7 +1027,9 @@ impl<A: InlineMenuAction, T: 'static + Send + Sync> View for InlineMenuView<A, T
                     let mut split_view =
                         Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
 
-                    let aligned_results = if is_rendering_below_input {
+                    let top_align_models = !cfg!(feature = "warp_platform")
+                        && A::MENU_TYPE == InlineMenuType::ModelSelector;
+                    let aligned_results = if is_rendering_below_input || top_align_models {
                         results_list
                     } else {
                         Align::new(results_list).bottom_center().finish()
@@ -1043,8 +1045,13 @@ impl<A: InlineMenuAction, T: 'static + Send + Sync> View for InlineMenuView<A, T
                     }
 
                     const DETAILS_MARGIN_LEFT: f32 = 20.;
+                    let aligned_details = if top_align_models {
+                        Align::new(rendered_details).top_left().finish()
+                    } else {
+                        Align::new(rendered_details).bottom_left().finish()
+                    };
                     let laid_out_details = Container::new(
-                        Container::new(Align::new(rendered_details).bottom_left().finish())
+                        Container::new(aligned_details)
                             .with_horizontal_margin(styles::DETAILS_PANE_PADDING)
                             .with_vertical_margin(styles::DETAILS_PANE_PADDING)
                             .with_margin_left(DETAILS_MARGIN_LEFT)

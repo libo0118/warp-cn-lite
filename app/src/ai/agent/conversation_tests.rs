@@ -777,7 +777,9 @@ fn update_cost_and_usage_resolves_custom_endpoint_alias_for_footer_usage() {
                         Some("config-key".to_string()),
                     )],
                     schema: CustomEndpointSchema::default(),
-                },
+                
+        model_metadata: Default::default(),
+    },
                 ctx,
             );
         });
@@ -1037,7 +1039,9 @@ fn footer_model_token_usage_keeps_custom_endpoint_usage_distinct_from_same_label
                         Some("config-key".to_string()),
                     )],
                     schema: CustomEndpointSchema::default(),
-                },
+                
+        model_metadata: Default::default(),
+    },
                 ctx,
             );
         });

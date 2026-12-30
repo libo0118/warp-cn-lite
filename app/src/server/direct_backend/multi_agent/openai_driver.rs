@@ -78,6 +78,7 @@ pub async fn call_streaming(
         tool_choice: "auto",
         stream: true,
         stream_options,
+        reasoning_effort: provider.reasoning_effort.as_deref(),
     };
 
     let url = format!("{}/v1/chat/completions", provider.base_url);
@@ -91,8 +92,8 @@ pub async fn call_streaming(
         .header("accept", "text/event-stream")
         .json(&body);
     log::info!(
-        "DirectBackend OpenAI: opening SSE url={} model={} messages={} tools={}",
-        url, provider.model_id, body.messages.len(), body.tools.len(),
+        "DirectBackend OpenAI: opening SSE url={} model={} reasoning_effort={:?} messages={} tools={}",
+        url, provider.model_id, provider.reasoning_effort, body.messages.len(), body.tools.len(),
     );
     let event_source = req.eventsource().context("OpenAI SSE init")?;
 
@@ -594,6 +595,8 @@ struct ChatRequest<'a> {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
 }
 
 #[derive(Serialize)]

@@ -319,14 +319,128 @@ async fn fetch_ollama(base_url: &str) -> anyhow::Result<Vec<LLMInfo>> {
         .collect())
 }
 
-/// Fetches `(model_id, optional_alias)` pairs for an arbitrary user-entered custom endpoint
-/// from `{base}/v1/models` (with fallbacks to `{base}/models`, Bearer auth on Anthropic relays,
-/// and Ollama `/api/tags`).
+/// Fetched model metadata from a user-configured provider's `/v1/models` endpoint.
+#[derive(Debug, Clone)]
+pub(crate) struct FetchedCustomModel {
+    pub id: String,
+    pub alias: Option<String>,
+    pub reasoning_levels: Vec<String>,
+    pub default_reasoning_level: Option<String>,
+    pub context_window: Option<u32>,
+}
+
+fn parse_reasoning_levels_value(val: &serde_json::Value) -> Vec<String> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let extracted = if let Some(s) = item.as_str() {
+            Some(s)
+        } else if let Some(obj) = item.as_object() {
+            obj.get("effort")
+                .or_else(|| obj.get("level"))
+                .or_else(|| obj.get("value"))
+                .or_else(|| obj.get("id"))
+                .or_else(|| obj.get("name"))
+                .and_then(|v| v.as_str())
+        } else {
+            None
+        };
+        if let Some(raw) = extracted {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn extract_reasoning_levels_from_obj(obj: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    for key in [
+        "reasoning_levels",
+        "reasoningLevels",
+        "supported_reasoning_efforts",
+        "supportedReasoningEfforts",
+        "reasoning_efforts",
+        "reasoningEfforts",
+        "thinking_levels",
+        "thinkingLevels",
+        "efforts",
+    ] {
+        if let Some(v) = obj.get(key) {
+            let levels = parse_reasoning_levels_value(v);
+            if !levels.is_empty() {
+                return levels;
+            }
+        }
+    }
+    for nested_key in ["capabilities", "metadata", "reasoning", "thinking"] {
+        if let Some(nested) = obj.get(nested_key).and_then(|v| v.as_object()) {
+            for key in [
+                "reasoning_levels",
+                "reasoningLevels",
+                "supported_reasoning_efforts",
+                "levels",
+                "efforts",
+            ] {
+                if let Some(v) = nested.get(key) {
+                    let levels = parse_reasoning_levels_value(v);
+                    if !levels.is_empty() {
+                        return levels;
+                    }
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn extract_default_reasoning_level(obj: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    for key in [
+        "default_reasoning_effort",
+        "defaultReasoningEffort",
+        "default_reasoning_level",
+        "defaultReasoningLevel",
+        "default_effort",
+    ] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_context_window(obj: &serde_json::Map<String, serde_json::Value>) -> Option<u32> {
+    for key in [
+        "context_window",
+        "contextWindow",
+        "context_length",
+        "contextLength",
+        "max_context_length",
+        "maxContextLength",
+    ] {
+        if let Some(n) = obj.get(key).and_then(|v| v.as_u64()) {
+            if n > 0 {
+                return u32::try_from(n).ok();
+            }
+        }
+    }
+    None
+}
+
+/// Fetches model list + server-reported reasoning levels & context window for an arbitrary
+/// user-entered custom endpoint from `{base}/v1/models` (with fallbacks to `{base}/models`,
+/// Bearer auth on Anthropic relays, and Ollama `/api/tags`).
 pub(crate) async fn fetch_models_for_custom_endpoint(
     raw_url: &str,
     api_key: &str,
     is_anthropic: bool,
-) -> anyhow::Result<Vec<(String, Option<String>)>> {
+) -> anyhow::Result<Vec<FetchedCustomModel>> {
     let base_url = super::normalize_base_url(raw_url);
     if base_url.is_empty() {
         return Err(anyhow!("Endpoint URL 不能为空"));
@@ -340,25 +454,6 @@ pub(crate) async fn fetch_models_for_custom_endpoint(
         .timeout(HTTP_TIMEOUT)
         .build()
         .context("HTTP client init failed")?;
-
-    #[derive(Deserialize)]
-    struct CustomModelsEnvelope {
-        #[serde(default)]
-        data: Vec<CustomModelEntry>,
-        #[serde(default)]
-        models: Vec<OllamaTagEntry>,
-    }
-
-    #[derive(Deserialize)]
-    struct CustomModelEntry {
-        id: String,
-        #[serde(default)]
-        display_name: Option<String>,
-        #[serde(default)]
-        owned_by: Option<String>,
-        #[serde(default)]
-        provider: Option<String>,
-    }
 
     fn format_vendor_label(raw: &str) -> Option<String> {
         let trimmed = raw.trim().trim_matches(|c| c == '/' || c == ':' || c == '-');
@@ -439,93 +534,164 @@ pub(crate) async fn fetch_models_for_custom_endpoint(
         None
     }
 
-    let try_parse = |body: &str| -> anyhow::Result<Vec<(String, Option<String>)>> {
-        let parsed: CustomModelsEnvelope = serde_json::from_str(body)
+    let try_parse = |body: &str| -> anyhow::Result<Vec<FetchedCustomModel>> {
+        let root: serde_json::Value = serde_json::from_str(body)
             .map_err(|_| anyhow!("无法解析模型列表响应: {}", truncate(body, 180)))?;
 
-        if !parsed.data.is_empty() {
-            let mut entries: Vec<(String, Option<String>, Option<String>)> = parsed
-                .data
-                .into_iter()
-                .filter_map(|m| {
-                    let id = m.id.trim().to_string();
+        let raw_list = root
+            .get("data")
+            .and_then(|v| v.as_array())
+            .or_else(|| root.as_array());
+
+        if let Some(arr) = raw_list
+            && !arr.is_empty()
+        {
+            struct ParsedEntry {
+                id: String,
+                dn: Option<String>,
+                vendor: Option<String>,
+                reasoning_levels: Vec<String>,
+                default_reasoning_level: Option<String>,
+                context_window: Option<u32>,
+            }
+            let mut entries: Vec<ParsedEntry> = arr
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let id = obj
+                        .get("id")
+                        .or_else(|| obj.get("model"))
+                        .and_then(|v| v.as_str())?
+                        .trim()
+                        .to_string();
                     if id.is_empty() {
                         return None;
                     }
-                    let dn = m
-                        .display_name
+                    let dn = ["display_name", "magpie_label", "model_display_name", "displayName"]
+                        .iter()
+                        .find_map(|k| obj.get(*k).and_then(|v| v.as_str()))
                         .map(|d| d.trim().to_string())
                         .filter(|d| !d.is_empty());
-                    let vendor =
-                        extract_vendor(&id, m.provider.as_deref(), m.owned_by.as_deref());
-                    Some((id, dn, vendor))
+                    let provider = obj.get("provider").and_then(|v| v.as_str());
+                    let owned_by = obj
+                        .get("owned_by")
+                        .or_else(|| obj.get("ownedBy"))
+                        .and_then(|v| v.as_str());
+                    let vendor = extract_vendor(&id, provider, owned_by);
+                    let reasoning_levels = extract_reasoning_levels_from_obj(obj);
+                    let default_reasoning_level = extract_default_reasoning_level(obj);
+                    let context_window = extract_context_window(obj);
+                    Some(ParsedEntry {
+                        id,
+                        dn,
+                        vendor,
+                        reasoning_levels,
+                        default_reasoning_level,
+                        context_window,
+                    })
                 })
                 .collect();
 
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            entries.dedup_by(|a, b| a.0 == b.0);
+            if !entries.is_empty() {
+                entries.sort_by(|a, b| a.id.cmp(&b.id));
+                entries.dedup_by(|a, b| a.id == b.id);
 
-            // Count how many models share the same base display name (case-insensitive)
-            // so duplicates (e.g. GLM-5.4 from Qoder vs Workbuddy vs WorkbuddyAI)
-            // automatically get their upstream vendor appended.
-            let mut base_counts: HashMap<String, usize> = HashMap::new();
-            for (id, dn, _) in &entries {
-                let base = dn
-                    .as_deref()
-                    .unwrap_or_else(|| id.split_once('/').map(|(_, r)| r).unwrap_or(id.as_str()));
-                *base_counts.entry(base.to_ascii_lowercase()).or_insert(0) += 1;
-            }
+                let mut base_counts: HashMap<String, usize> = HashMap::new();
+                for entry in &entries {
+                    let base = entry.dn.as_deref().unwrap_or_else(|| {
+                        entry
+                            .id
+                            .split_once('/')
+                            .map(|(_, r)| r)
+                            .unwrap_or(entry.id.as_str())
+                    });
+                    *base_counts.entry(base.to_ascii_lowercase()).or_insert(0) += 1;
+                }
 
-            let out = entries
-                .into_iter()
-                .map(|(id, dn, vendor)| {
-                    let base = dn
-                        .as_deref()
-                        .unwrap_or_else(|| {
-                            id.split_once('/').map(|(_, r)| r).unwrap_or(id.as_str())
+                let out = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let base = entry.dn.as_deref().unwrap_or_else(|| {
+                            entry
+                                .id
+                                .split_once('/')
+                                .map(|(_, r)| r)
+                                .unwrap_or(entry.id.as_str())
                         });
-                    let is_dup = base_counts
-                        .get(&base.to_ascii_lowercase())
-                        .copied()
-                        .unwrap_or(0)
-                        > 1;
-                    let has_slash_prefix = id.contains('/');
+                        let is_dup = base_counts
+                            .get(&base.to_ascii_lowercase())
+                            .copied()
+                            .unwrap_or(0)
+                            > 1;
+                        let has_slash_prefix = entry.id.contains('/');
 
-                    let alias = match (dn.as_deref(), vendor.as_deref()) {
-                        (Some(name), Some(v))
-                            if (is_dup || has_slash_prefix)
-                                && !name.to_ascii_lowercase().contains(&v.to_ascii_lowercase()) =>
-                        {
-                            Some(format!("{name} {v}"))
+                        let alias = match (entry.dn.as_deref(), entry.vendor.as_deref()) {
+                            (Some(name), Some(v))
+                                if (is_dup || has_slash_prefix)
+                                    && !name
+                                        .to_ascii_lowercase()
+                                        .contains(&v.to_ascii_lowercase()) =>
+                            {
+                                Some(format!("{name} {v}"))
+                            }
+                            (Some(name), _) if name != entry.id => Some(name.to_string()),
+                            (None, Some(v))
+                                if is_dup
+                                    && !base
+                                        .to_ascii_lowercase()
+                                        .contains(&v.to_ascii_lowercase()) =>
+                            {
+                                Some(format!("{base} {v}"))
+                            }
+                            _ => None,
+                        };
+                        FetchedCustomModel {
+                            id: entry.id,
+                            alias,
+                            reasoning_levels: entry.reasoning_levels,
+                            default_reasoning_level: entry.default_reasoning_level,
+                            context_window: entry.context_window,
                         }
-                        (Some(name), _) if name != id => Some(name.to_string()),
-                        (None, Some(v))
-                            if is_dup
-                                && !base.to_ascii_lowercase().contains(&v.to_ascii_lowercase()) =>
-                        {
-                            Some(format!("{base} {v}"))
-                        }
-                        _ => None,
-                    };
-                    (id, alias)
+                    })
+                    .collect();
+                return Ok(out);
+            }
+        }
+
+        if let Some(models_arr) = root.get("models").and_then(|v| v.as_array())
+            && !models_arr.is_empty()
+        {
+            let mut out: Vec<FetchedCustomModel> = models_arr
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let name = obj.get("name").and_then(|v| v.as_str())?.trim().to_string();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let id = name.strip_prefix("models/").unwrap_or(&name).to_string();
+                    let alias = obj
+                        .get("displayName")
+                        .or_else(|| obj.get("display_name"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty() && s != &id);
+                    Some(FetchedCustomModel {
+                        id,
+                        alias,
+                        reasoning_levels: extract_reasoning_levels_from_obj(obj),
+                        default_reasoning_level: extract_default_reasoning_level(obj),
+                        context_window: extract_context_window(obj),
+                    })
                 })
                 .collect();
-            return Ok(out);
+            if !out.is_empty() {
+                out.sort_by(|a, b| a.id.cmp(&b.id));
+                out.dedup_by(|a, b| a.id == b.id);
+                return Ok(out);
+            }
         }
-
-        if !parsed.models.is_empty() {
-            let mut out: Vec<(String, Option<String>)> = parsed
-                .models
-                .into_iter()
-                .filter(|m| !m.name.trim().is_empty())
-                .map(|m| (m.name.trim().to_string(), None))
-                .collect();
-            out.sort_by(|a, b| a.0.cmp(&b.0));
-            out.dedup_by(|a, b| a.0 == b.0);
-            return Ok(out);
-        }
-
-        Err(anyhow!("无法解析模型列表响应: {}", truncate(body, 180)))
+        Err(anyhow!("接口返回了空的模型列表"))
     };
 
     let candidate_urls = [
@@ -682,4 +848,42 @@ mod tests {
         assert_eq!(parsed.models.len(), 2);
         assert_eq!(parsed.models[0].name, "llama3:8b");
     }
+}
+
+
+/// Concurrently fetches server-reported metadata (`reasoning_levels`, `default_reasoning_level`,
+/// `context_window`) across all configured custom endpoints so thinking levels stay live-synced
+/// with the provider without mutating user-curated model selections.
+pub(crate) async fn fetch_metadata_for_custom_endpoints(
+    endpoints: Vec<(String, String, bool)>,
+) -> HashMap<(String, String), ::ai::api_keys::CustomEndpointModelMetadata> {
+    let futs = endpoints.into_iter().map(|(raw_url, api_key, is_anthropic)| async move {
+        let norm_url = super::normalize_base_url(&raw_url);
+        let result = fetch_models_for_custom_endpoint(&raw_url, &api_key, is_anthropic).await;
+        (norm_url, result)
+    });
+    let results = futures::future::join_all(futs).await;
+    let mut out = HashMap::new();
+    for (norm_url, res) in results {
+        match res {
+            Ok(models) => {
+                for m in models {
+                    if !m.reasoning_levels.is_empty() || m.context_window.is_some() {
+                        out.insert(
+                            (norm_url.clone(), m.id),
+                            ::ai::api_keys::CustomEndpointModelMetadata {
+                                reasoning_levels: m.reasoning_levels,
+                                default_reasoning_level: m.default_reasoning_level,
+                                context_window: m.context_window,
+                            },
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                log::debug!("Custom endpoint metadata sync skipped for {norm_url}: {err}");
+            }
+        }
+    }
+    out
 }

@@ -506,10 +506,11 @@ pub fn dedupe_model_display_names<'a>(
 impl LLMInfo {
     /// Returns the display name for the LLM, to be used in the LLM selector menu.
     pub fn menu_display_name(&self) -> String {
-        // Custom model routers carry a routing/source description that belongs in
-        // the sidecar detail panel, not inline in the chip label. Appending it
-        // here would produce a redundant "(Routes by … · …)" suffix.
-        if custom_model_routers::is_custom_router_id(self.id.as_str()) {
+        // In OSS / warp-cn-lite mode, keep chip & picker labels short (model name + reasoning
+        // level only) instead of appending verbose provider/model-id descriptions inline.
+        if !cfg!(feature = "warp_platform")
+            || custom_model_routers::is_custom_router_id(self.id.as_str())
+        {
             return self.display_name.clone();
         }
         // Base label includes optional description in parentheses
@@ -833,6 +834,14 @@ pub struct LLMPreferences {
     /// Rebuilt from scratch on every `ApiKeyManagerEvent::KeysUpdated`, so adds, edits, and
     /// removals all immediately propagate to the picker.
     custom_llms: Vec<LLMInfo>,
+    /// Live server-synced metadata (`reasoning_levels`, `default_reasoning_level`, `context_window`)
+    /// keyed by `(normalized_base_url, raw_model_id)`.
+    custom_model_metadata: HashMap<(String, String), ai::api_keys::CustomEndpointModelMetadata>,
+    /// Preferred default `LLMId` per custom model `config_key` (used when migrating bare UUIDs
+    /// to reasoning-level variants).
+    custom_default_ids: HashMap<String, LLMId>,
+    /// Endpoints already synced during this session (`"{normalized_url}|{api_key_len}"`).
+    synced_custom_endpoints: HashSet<String>,
     /// All custom model routers, including both local and cloud-backed.
     custom_model_routers: Vec<CustomModelRouter>,
     /// Whether the server held delegated ChatGPT credentials as of the last observed
@@ -858,6 +867,7 @@ impl LLMPreferences {
                 me.rebuild_custom_llms(ctx);
                 me.reconcile_disabled_model_preferences_for_known_scopes(ctx);
                 ctx.emit(LLMPreferencesEvent::UpdatedAvailableLLMs);
+                me.sync_custom_model_metadata(false, ctx);
                 if matches!(event, ApiKeyManagerEvent::ChatGPTConnectionUpdated) {
                     me.refresh_models_if_chatgpt_subscription_changed(ctx);
                 }
@@ -876,7 +886,9 @@ impl LLMPreferences {
         }
 
         let base_llm_for_terminal_view = HashMap::new();
-        let custom_llms = build_custom_llm_infos(ApiKeyManager::as_ref(ctx).custom_endpoints());
+        let empty_meta = HashMap::new();
+        let (custom_llms, custom_default_ids) =
+            build_custom_llm_infos(ApiKeyManager::as_ref(ctx).custom_endpoints(), &empty_meta);
 
         let mut me = Self {
             agent_mode_models_unavailable: HashMap::new(),
@@ -884,9 +896,13 @@ impl LLMPreferences {
             base_llm_for_terminal_view,
             computer_use_llm_for_terminal_view: HashMap::new(),
             custom_llms,
+            custom_model_metadata: empty_meta,
+            custom_default_ids,
+            synced_custom_endpoints: HashSet::new(),
             custom_model_routers: Vec::new(),
             last_seen_chatgpt_subscription_connected: None,
         };
+        me.sync_custom_model_metadata(false, ctx);
 
         // Seed from any already-loaded local config (the async load emits
         // `ModelConfigs` shortly after startup to populate fully).
@@ -1013,6 +1029,17 @@ impl LLMPreferences {
         if !cfg!(feature = "warp_platform")
             && let Some(first_custom) = self.custom_llm_choices(app).next()
         {
+            let base_key = first_custom
+                .id
+                .as_str()
+                .split_once("@reasoning:")
+                .map(|(k, _)| k)
+                .unwrap_or(first_custom.id.as_str());
+            if let Some(preferred_id) = self.custom_default_ids.get(base_key)
+                && let Some(preferred) = self.custom_llms.iter().find(|i| &i.id == preferred_id)
+            {
+                return preferred;
+            }
             return first_custom;
         }
         available
@@ -1354,9 +1381,26 @@ impl LLMPreferences {
     }
 
     /// Resolves an `LLMId` against the user's custom-endpoint LLMs.
-    /// Returns `None` if the id isn't a known custom model `config_key`.
+    /// Supports seamless migration between bare `config_key` UUIDs and
+    /// `{config_key}@reasoning:{level}` variants when server metadata arrives.
     pub fn custom_llm_info_for_id(&self, id: &LLMId) -> Option<&LLMInfo> {
-        self.custom_llms.iter().find(|info| info.id == *id)
+        if let Some(exact) = self.custom_llms.iter().find(|info| info.id == *id) {
+            return Some(exact);
+        }
+        let raw = id.as_str();
+        let base_key = raw
+            .split_once("@reasoning:")
+            .map(|(k, _)| k)
+            .unwrap_or(raw);
+        if let Some(preferred_id) = self.custom_default_ids.get(base_key)
+            && let Some(preferred) = self.custom_llms.iter().find(|info| &info.id == preferred_id)
+        {
+            return Some(preferred);
+        }
+        let prefix = format!("{base_key}@reasoning:");
+        self.custom_llms
+            .iter()
+            .find(|info| info.id.as_str() == base_key || info.id.as_str().starts_with(&prefix))
     }
 
     /// Returns `true` when `id` identifies a model that can run in a Warp cloud
@@ -1600,7 +1644,74 @@ impl LLMPreferences {
     /// with synthetic `LLMInfo`s. Called on every `ApiKeyManagerEvent::KeysUpdated`, so adds,
     /// edits, and removals all propagate immediately.
     fn rebuild_custom_llms(&mut self, app: &AppContext) {
-        self.custom_llms = build_custom_llm_infos(ApiKeyManager::as_ref(app).custom_endpoints());
+        let (llms, defaults) = build_custom_llm_infos(
+            ApiKeyManager::as_ref(app).custom_endpoints(),
+            &self.custom_model_metadata,
+        );
+        self.custom_llms = llms;
+        self.custom_default_ids = defaults;
+    }
+
+    /// Background-syncs `reasoning_levels` & `context_window` from each configured custom
+    /// provider's `/v1/models` endpoint so reasoning options stay live without mutating
+    /// which models the user enabled.
+    pub fn sync_custom_model_metadata(&mut self, force: bool, ctx: &mut ModelContext<Self>) {
+        #[cfg(feature = "direct_llm_backend")]
+        {
+            let mut targets: Vec<(String, String, bool)> = Vec::new();
+            let mut seen_keys = HashSet::new();
+            for ep in ApiKeyManager::as_ref(ctx).custom_endpoints() {
+                let norm = normalize_custom_endpoint_url(&ep.url);
+                let key = ep.api_key.trim();
+                if norm.is_empty() || key.is_empty() {
+                    continue;
+                }
+                let sync_key = format!("{norm}|{}", key.len());
+                if !force && self.synced_custom_endpoints.contains(&sync_key) {
+                    continue;
+                }
+                if seen_keys.insert(sync_key.clone()) {
+                    self.synced_custom_endpoints.insert(sync_key);
+                    let is_anthropic = matches!(
+                        ep.schema,
+                        ai::api_keys::CustomEndpointSchema::AnthropicMessages
+                    );
+                    targets.push((ep.url.clone(), key.to_string(), is_anthropic));
+                }
+            }
+            if targets.is_empty() {
+                return;
+            }
+            let _ = ctx.spawn(
+                async_compat::Compat::new(async move {
+                    crate::server::direct_backend::model_catalog::fetch_metadata_for_custom_endpoints(
+                        targets,
+                    )
+                    .await
+                }),
+                |me, fetched, ctx| {
+                    if fetched.is_empty() {
+                        return;
+                    }
+                    let mut changed = false;
+                    for (k, v) in fetched {
+                        if me.custom_model_metadata.get(&k) != Some(&v) {
+                            me.custom_model_metadata.insert(k, v);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        me.rebuild_custom_llms(ctx);
+                        me.reconcile_disabled_model_preferences_for_known_scopes(ctx);
+                        ctx.emit(LLMPreferencesEvent::UpdatedAvailableLLMs);
+                    }
+                },
+            );
+        }
+        #[cfg(not(feature = "direct_llm_backend"))]
+        {
+            let _ = (force, ctx);
+        }
     }
 
     fn sanitize_disabled_custom_model_preferences(&mut self, ctx: &mut ModelContext<Self>) {
@@ -2457,7 +2568,32 @@ fn get_new_agent_mode_choices(
 ///
 /// Endpoints with empty URL or API key, and models with empty name or config_key, are
 /// skipped — they shouldn't surface in the picker until the user finishes configuring them.
-fn build_custom_llm_infos(endpoints: &[CustomEndpoint]) -> Vec<LLMInfo> {
+/// Compact localized label for standard reasoning effort values (e.g. `high` -> `高`).
+pub fn format_reasoning_level_short(level: &str) -> String {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" | "disabled" => "关".to_string(),
+        "minimal" => "极低".to_string(),
+        "low" => "低".to_string(),
+        "medium" | "med" => "中".to_string(),
+        "high" => "高".to_string(),
+        "xhigh" | "extra_high" | "extra-high" | "max" | "very_high" => "极高".to_string(),
+        _ => level.trim().to_string(),
+    }
+}
+
+fn normalize_custom_endpoint_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/v1")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn build_custom_llm_infos(
+    endpoints: &[CustomEndpoint],
+    runtime_meta: &HashMap<(String, String), ai::api_keys::CustomEndpointModelMetadata>,
+) -> (Vec<LLMInfo>, HashMap<String, LLMId>) {
     let valid_pairs: Vec<(&CustomEndpoint, &CustomEndpointModel)> = endpoints
         .iter()
         .filter(|ep| !ep.url.trim().is_empty() && !ep.api_key.is_empty())
@@ -2471,7 +2607,7 @@ fn build_custom_llm_infos(endpoints: &[CustomEndpoint]) -> Vec<LLMInfo> {
         .collect();
 
     // Count duplicate display labels across all providers so models with the same
-    // name automatically append their provider name in `/model`.
+    // name automatically append their provider name in the model picker.
     let mut label_counts: HashMap<String, usize> = HashMap::new();
     for (_, model) in &valid_pairs {
         *label_counts
@@ -2479,41 +2615,121 @@ fn build_custom_llm_infos(endpoints: &[CustomEndpoint]) -> Vec<LLMInfo> {
             .or_insert(0) += 1;
     }
 
-    valid_pairs
-        .into_iter()
-        .map(|(endpoint, model)| {
-            let base_label = model.display_label().trim().to_owned();
-            let is_dup = label_counts
-                .get(&base_label.to_ascii_lowercase())
-                .copied()
-                .unwrap_or(0)
-                > 1;
-            let ep_name = endpoint.name.trim();
-            let display_label = if is_dup
-                && !ep_name.is_empty()
-                && !base_label
-                    .to_ascii_lowercase()
-                    .contains(&ep_name.to_ascii_lowercase())
-            {
-                format!("{base_label} ({ep_name})")
-            } else {
-                base_label
-            };
-            custom_llm_info_from(endpoint, model, display_label)
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut defaults = HashMap::new();
+
+    for (endpoint, model) in valid_pairs {
+        let base_label = model.display_label().trim().to_owned();
+        let is_dup = label_counts
+            .get(&base_label.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
+            > 1;
+        let ep_name = endpoint.name.trim();
+        let display_label = if is_dup
+            && !ep_name.is_empty()
+            && !base_label
+                .to_ascii_lowercase()
+                .contains(&ep_name.to_ascii_lowercase())
+        {
+            format!("{base_label} ({ep_name})")
+        } else {
+            base_label
+        };
+
+        let norm_url = normalize_custom_endpoint_url(&endpoint.url);
+        let live = runtime_meta.get(&(norm_url, model.name.trim().to_string()));
+
+        let levels: &[String] = match live {
+            Some(m) if !m.reasoning_levels.is_empty() => &m.reasoning_levels,
+            _ => &model.reasoning_levels,
+        };
+        let default_level = live
+            .and_then(|m| m.default_reasoning_level.as_deref())
+            .or(model.default_reasoning_level.as_deref());
+        let cw = live
+            .and_then(|m| m.context_window)
+            .or(model.context_window);
+
+        if levels.is_empty() {
+            out.push(custom_llm_info_from(
+                endpoint,
+                model,
+                display_label,
+                None,
+                cw,
+            ));
+        } else {
+            let preferred_level = default_level
+                .and_then(|dl| {
+                    levels
+                        .iter()
+                        .find(|l| l.eq_ignore_ascii_case(dl))
+                        .cloned()
+                })
+                .or_else(|| {
+                    levels
+                        .iter()
+                        .find(|l| l.eq_ignore_ascii_case("medium"))
+                        .cloned()
+                })
+                .or_else(|| {
+                    levels
+                        .iter()
+                        .find(|l| l.eq_ignore_ascii_case("high"))
+                        .cloned()
+                })
+                .or_else(|| levels.first().cloned());
+
+            if let Some(pref) = preferred_level {
+                defaults.insert(
+                    model.config_key.clone(),
+                    format!("{}@reasoning:{}", model.config_key, pref).into(),
+                );
+            }
+
+            for level in levels {
+                out.push(custom_llm_info_from(
+                    endpoint,
+                    model,
+                    display_label.clone(),
+                    Some(level.clone()),
+                    cw,
+                ));
+            }
+        }
+    }
+
+    (out, defaults)
 }
 
 fn custom_llm_info_from(
     endpoint: &CustomEndpoint,
     model: &CustomEndpointModel,
     display_label: String,
+    reasoning_level: Option<String>,
+    context_window: Option<u32>,
 ) -> LLMInfo {
+    let (id, display_name) = match &reasoning_level {
+        Some(level) => (
+            format!("{}@reasoning:{level}", model.config_key).into(),
+            format!("{} {}", display_label, format_reasoning_level_short(level)),
+        ),
+        None => (model.config_key.clone().into(), display_label.clone()),
+    };
+    let cw = context_window
+        .map(|max| LLMContextWindow {
+            is_configurable: false,
+            min: max,
+            max,
+            default_max: max,
+        })
+        .unwrap_or_default();
     LLMInfo {
-        display_name: display_label.clone(),
+        display_name,
         base_model_name: display_label,
-        id: model.config_key.clone().into(),
-        reasoning_level: None,
+        id,
+        reasoning_level,
         usage_metadata: LLMUsageMetadata {
             request_multiplier: 1,
             credit_multiplier: None,
@@ -2529,7 +2745,7 @@ fn custom_llm_info_from(
         provider: LLMProvider::Unknown,
         host_configs: HashMap::new(),
         discount_percentage: None,
-        context_window: LLMContextWindow::default(),
+        context_window: cw,
     }
 }
 

@@ -215,6 +215,8 @@ pub enum ProfileModelSelectorAction {
         reasoning_level: Option<String>,
     },
     ManageProfiles,
+    ManageProviders,
+    RefreshCustomModels,
     ToggleProfileMenu,
     ToggleModelMenu,
 }
@@ -773,14 +775,11 @@ impl ProfileModelSelector {
                 llm_preferences.get_active_base_model(&scope, ctx, Some(self.terminal_view_id))
             };
 
-            // Don't append description for custom model routers — it would add a
-            // redundant "(Custom auto · Local)" suffix to the button label.
-            if !is_custom_router_id(active_llm.id.as_str()) {
-                if let Some(description) = &active_llm.description {
-                    format!("{} ({})", active_llm.display_name, description)
-                } else {
-                    active_llm.display_name.clone()
-                }
+            // Keep the bottom-right model chip concise: model name (+ reasoning level) only.
+            if !cfg!(feature = "warp_platform") || is_custom_router_id(active_llm.id.as_str()) {
+                active_llm.display_name.clone()
+            } else if let Some(description) = &active_llm.description {
+                format!("{} ({})", active_llm.display_name, description)
             } else {
                 active_llm.display_name.clone()
             }
@@ -1070,6 +1069,178 @@ impl ProfileModelSelector {
             .cloned()
             .collect();
 
+        if !cfg!(feature = "warp_platform") {
+            let appearance = Appearance::as_ref(ctx);
+            let sub_text = appearance
+                .theme()
+                .sub_text_color(appearance.theme().background())
+                .into_solid();
+
+            let mut items: Vec<MenuItem<ProfileModelSelectorAction>> = Vec::new();
+            items.push(MenuItem::Header {
+                fields: MenuItemFields::new("模型")
+                    .with_override_text_color(sub_text)
+                    .with_right_side_icon(Icon::Refresh)
+                    .with_right_side_icon_action(ProfileModelSelectorAction::RefreshCustomModels)
+                    .with_tooltip("点击右侧刷新按钮从服务端同步最新思考等级"),
+                clickable: false,
+                right_side_fields: None,
+            });
+
+            // Group models by base_model_name when they carry server-fetched reasoning levels.
+            let mut groups: IndexMap<String, Vec<&LLMInfo>> = IndexMap::new();
+            for llm in &self.all_model_choices {
+                if !is_model_allowed_for_scope(llm_preferences, llm, &scope, ctx) {
+                    continue;
+                }
+                let key = if llm.has_reasoning_level() {
+                    llm.base_model_name().to_string()
+                } else {
+                    llm.id.to_string()
+                };
+                groups.entry(key).or_default().push(llm);
+            }
+
+            if groups.is_empty() {
+                items.push(
+                    MenuItemFields::new("尚未配置模型，请先添加供应商")
+                        .with_disabled(true)
+                        .into_item(),
+                );
+            } else {
+                for (_, variants) in groups {
+                    let Some(first) = variants.first().copied() else {
+                        continue;
+                    };
+                    let has_multiple_levels = variants.len() > 1 && first.has_reasoning_level();
+                    let active_variant = variants.iter().copied().find(|v| v.id == active_llm.id);
+                    let is_active_group = active_variant.is_some();
+
+                    // IMPORTANT: anchor SavePosition to `first.id` so it matches
+                    // `get_selected_llm_info` (which resolves `SelectReasoningModel` to the first variant).
+                    let position_id = self.model_menu_item_position_id(&first.id);
+                    let base_name = if has_multiple_levels {
+                        first.base_model_name().to_string()
+                    } else {
+                        first.display_name.clone()
+                    };
+                    let active_level_short = if has_multiple_levels {
+                        active_variant
+                            .and_then(|v| v.reasoning_level())
+                            .map(|lvl| crate::ai::llms::format_reasoning_level_short(&lvl))
+                    } else {
+                        None
+                    };
+
+                    let mut fields = MenuItemFields::new_with_custom_label(
+                        Arc::new(move |is_hovered, is_selected, appearance, _| {
+                            let theme = appearance.theme();
+                            use warp_core::ui::color::blend::Blend as _;
+                            let highlighted = is_hovered || is_selected;
+                            let bg = if highlighted {
+                                theme.background().blend(&theme.accent_button_color())
+                            } else {
+                                theme.background()
+                            };
+                            let main_fill = theme.main_text_color(bg);
+                            let main_color = main_fill.into();
+                            let sub_color = theme.sub_text_color(bg).into();
+                            let check_fill = if highlighted { main_fill } else { theme.accent() };
+                            let font_size = appearance.ui_font_size();
+
+                            let mut row = Flex::row()
+                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                .with_main_axis_size(MainAxisSize::Max);
+
+                            let check_slot: Box<dyn Element> = if is_active_group {
+                                ConstrainedBox::new(
+                                    Icon::Check
+                                        .to_warpui_icon(check_fill)
+                                        .finish(),
+                                )
+                                .with_width(13.)
+                                .with_height(13.)
+                                .finish()
+                            } else {
+                                ConstrainedBox::new(Empty::new().finish())
+                                    .with_width(13.)
+                                    .with_height(13.)
+                                    .finish()
+                            };
+                            row.add_child(
+                                Container::new(check_slot)
+                                    .with_margin_right(8.)
+                                    .finish(),
+                            );
+
+                            let name_text = Text::new_inline(
+                                base_name.clone(),
+                                appearance.ui_font_family(),
+                                font_size,
+                            )
+                            .with_color(main_color)
+                            .with_clip(warpui::text_layout::ClipConfig::ellipsis());
+                            row.add_child(
+                                warpui::elements::Shrinkable::new(1., name_text.finish()).finish(),
+                            );
+
+                            if let Some(level_badge) = active_level_short.clone() {
+                                row.add_child(
+                                    Container::new(
+                                        Text::new_inline(
+                                            level_badge,
+                                            appearance.ui_font_family(),
+                                            (font_size - 1.).max(11.),
+                                        )
+                                        .with_color(sub_color)
+                                        .finish(),
+                                    )
+                                    .with_margin_left(6.)
+                                    .finish(),
+                                );
+                            }
+
+                            SavePosition::new(row.finish(), &position_id).finish()
+                        }),
+                        None,
+                    );
+
+                    if has_multiple_levels {
+                        fields = fields
+                            .with_on_select_action(ProfileModelSelectorAction::SelectReasoningModel(
+                                first.base_model_name().to_string(),
+                            ))
+                            .with_right_side_icon(Icon::ChevronRight);
+                    } else {
+                        fields = fields.with_on_select_action(
+                            ProfileModelSelectorAction::SelectModel(first.id.clone()),
+                        );
+                    }
+
+                    items.push(fields.into_item());
+                }
+            }
+
+            items.push(MenuItem::Separator);
+            items.push(
+                MenuItemFields::new("管理供应商")
+                    .with_icon(Icon::Sliders)
+                    .with_right_side_icon(Icon::ChevronRight)
+                    .with_on_select_action(ProfileModelSelectorAction::ManageProviders)
+                    .into_item(),
+            );
+
+            let selected_index = Self::find_selected_index(&items, active_llm);
+            self.model_dropdown.update(ctx, |menu, ctx| {
+                menu.set_width(MENU_WIDTH);
+                menu.set_items(items, ctx);
+                menu.set_selected_by_index(selected_index, ctx);
+                ctx.notify();
+            });
+            self.set_hovered_llm_info(Some(selected_index), ctx);
+            return;
+        }
+
         // Partition into server-provided choices (subject to auto/reasoning collapsing) and
         // custom-endpoint choices (rendered separately under a `Custom models` sub-header so
         // the server-curated list stays visually distinct).
@@ -1283,8 +1454,29 @@ impl ProfileModelSelector {
             .filter(|llm| llm.base_model_name() == base_name && llm.has_reasoning_level())
             .map(|llm| {
                 let is_selected = llm.id == active_llm_id;
-                let label = llm.reasoning_level().unwrap_or_default();
-                Self::make_sidecar_item(label, &llm.id, is_selected)
+                let raw_level = llm.reasoning_level().unwrap_or_default();
+                if !cfg!(feature = "warp_platform") {
+                    let short = crate::ai::llms::format_reasoning_level_short(&raw_level);
+                    let mut fields = MenuItemFields::new(short.clone())
+                        .with_font_size_override(13.)
+                        .with_on_select_action(ProfileModelSelectorAction::SelectModel(
+                            llm.id.clone(),
+                        ));
+                    if is_selected {
+                        fields = fields.with_icon(Icon::Check);
+                    } else {
+                        fields = fields.with_indent();
+                    }
+                    if short != raw_level {
+                        fields = fields.with_right_side_label(
+                            raw_level,
+                            warpui::fonts::Properties::default(),
+                        );
+                    }
+                    fields.into_item()
+                } else {
+                    Self::make_sidecar_item(raw_level, &llm.id, is_selected)
+                }
             })
             .collect();
 
@@ -1596,6 +1788,14 @@ impl ProfileModelSelector {
                         ParentAnchor::TopLeft,
                         ChildAnchor::BottomLeft,
                     )
+                } else if !cfg!(feature = "warp_platform") {
+                    OffsetPositioning::offset_from_save_position_element(
+                        "profile_model_selector_model_button",
+                        vec2f(0., -6.),
+                        PositionedElementOffsetBounds::WindowByPosition,
+                        PositionedElementAnchor::TopRight,
+                        ChildAnchor::BottomRight,
+                    )
                 } else {
                     OffsetPositioning::offset_from_save_position_element(
                         "profile_model_selector_model_button",
@@ -1846,10 +2046,10 @@ impl ProfileModelSelector {
 
         content = content.with_child(model_text);
 
-        // Only show chevron icon if the user can click to open the menu (i.e. has edit access)
-        // and the InlineMenuHeaders feature flag is not enabled
-        // (when enabled, clicking opens the inline model selector instead of a dropdown).
-        if has_edit_access && !FeatureFlag::InlineMenuHeaders.is_enabled() {
+        // Show chevron icon whenever the compact dropdown menu is used (always on OSS builds).
+        if has_edit_access
+            && (!cfg!(feature = "warp_platform") || !FeatureFlag::InlineMenuHeaders.is_enabled())
+        {
             content = content.with_child(
                 Container::new(chip_icon(Icon::ChevronDown))
                     .with_margin_left(ICON_SPACING)
@@ -2191,6 +2391,47 @@ impl ProfileModelSelector {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
 
+        if !cfg!(feature = "warp_platform") {
+            let sidecar_menu = ChildView::new(&self.model_spec_sidecar.dropdown).finish();
+            let title_text = match kind {
+                ModelSpecSidecarKind::Auto => "自动模式",
+                ModelSpecSidecarKind::Reasoning => "思考等级",
+            };
+            let header = Container::new(
+                Text::new_inline(
+                    title_text.to_string(),
+                    appearance.ui_font_family(),
+                    12.,
+                )
+                .with_color(theme.sub_text_color(internal_colors::neutral_2(theme).into()).into())
+                .finish(),
+            )
+            .with_padding_top(10.)
+            .with_padding_bottom(4.)
+            .with_horizontal_padding(14.)
+            .finish();
+
+            return ConstrainedBox::new(
+                Container::new(
+                    Flex::column()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                        .with_child(header)
+                        .with_child(sidecar_menu)
+                        .finish(),
+                )
+                .with_padding_bottom(6.)
+                .with_background_color(internal_colors::neutral_2(theme))
+                .with_border(
+                    Border::all(1.0).with_border_color(internal_colors::neutral_3(theme)),
+                )
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.0)))
+                .with_drop_shadow(DropShadow::default())
+                .finish(),
+            )
+            .with_width(MENU_WIDTH)
+            .finish();
+        }
+
         let (title, description) = match kind {
             ModelSpecSidecarKind::Auto => (
                 "Auto mode",
@@ -2317,6 +2558,17 @@ impl TypedActionView for ProfileModelSelector {
                     SettingsSection::AgentProfiles,
                 ));
             }
+            ProfileModelSelectorAction::ManageProviders => {
+                self.set_model_menu_visibility(false, ctx);
+                ctx.emit(ProfileModelSelectorEvent::OpenSettings(
+                    SettingsSection::WarpAgent,
+                ));
+            }
+            ProfileModelSelectorAction::RefreshCustomModels => {
+                LLMPreferences::handle(ctx).update(ctx, |prefs, ctx| {
+                    prefs.sync_custom_model_metadata(true, ctx);
+                });
+            }
             ProfileModelSelectorAction::ToggleProfileMenu => {
                 self.set_profile_menu_visibility(!self.is_profile_menu_open, ctx);
             }
@@ -2324,7 +2576,7 @@ impl TypedActionView for ProfileModelSelector {
                 if self.is_model_locked(ctx) {
                     return;
                 }
-                if self.is_third_party_harness(ctx) {
+                if !cfg!(feature = "warp_platform") || self.is_third_party_harness(ctx) {
                     self.set_model_menu_visibility(!self.is_model_menu_open, ctx);
                 } else if FeatureFlag::InlineMenuHeaders.is_enabled() {
                     ctx.emit(ProfileModelSelectorEvent::ToggleInlineModelSelector);

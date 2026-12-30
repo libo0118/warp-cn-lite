@@ -1648,6 +1648,7 @@ impl WarpAgentPageView {
                 api_key,
                 schema,
                 models,
+                model_metadata,
             } => {
                 if !Self::can_use_custom_inference_controls(ctx) {
                     self.hide_custom_endpoint_modal(ctx);
@@ -1660,6 +1661,7 @@ impl WarpAgentPageView {
                         api_key: api_key.clone(),
                         models: models.clone(),
                         schema: *schema,
+                        model_metadata: model_metadata.clone(),
                     },
                     ctx,
                 );
@@ -1692,6 +1694,7 @@ impl WarpAgentPageView {
                 api_key,
                 schema,
                 models,
+                model_metadata,
             } => {
                 if !Self::can_use_custom_inference_controls(ctx) {
                     self.hide_custom_endpoint_modal(ctx);
@@ -1705,6 +1708,7 @@ impl WarpAgentPageView {
                         api_key: api_key.clone(),
                         models: models.clone(),
                         schema: *schema,
+                        model_metadata: model_metadata.clone(),
                     },
                     ctx,
                 );

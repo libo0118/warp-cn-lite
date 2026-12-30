@@ -1,4 +1,8 @@
-use ::ai::api_keys::{CustomEndpoint, CustomEndpointSchema, validate_custom_endpoint_url};
+use std::collections::HashMap;
+use ::ai::api_keys::{
+    CustomEndpoint, CustomEndpointModelMetadata, CustomEndpointSchema,
+    validate_custom_endpoint_url,
+};
 use warp_editor::editor::NavigationKey;
 use warp_core::ui::theme::color::internal_colors;
 use warpui::elements::{
@@ -56,6 +60,7 @@ pub enum CustomEndpointModalEvent {
         api_key: String,
         schema: CustomEndpointSchema,
         models: Vec<(String, Option<String>, Option<String>)>,
+        model_metadata: HashMap<String, CustomEndpointModelMetadata>,
     },
     SaveEndpoint {
         index: usize,
@@ -64,6 +69,7 @@ pub enum CustomEndpointModalEvent {
         api_key: String,
         schema: CustomEndpointSchema,
         models: Vec<(String, Option<String>, Option<String>)>,
+        model_metadata: HashMap<String, CustomEndpointModelMetadata>,
     },
     RemoveEndpoint {
         index: usize,
@@ -91,11 +97,17 @@ struct ModelRow {
     alias_editor: ViewHandle<EditorView>,
     remove_mouse_state: MouseStateHandle,
     config_key: Option<String>,
+    reasoning_levels: Vec<String>,
+    default_reasoning_level: Option<String>,
+    context_window: Option<u32>,
 }
 
 struct FetchedModelItem {
     id: String,
     alias: Option<String>,
+    reasoning_levels: Vec<String>,
+    default_reasoning_level: Option<String>,
+    context_window: Option<u32>,
     selected: bool,
     already_added: bool,
     checkbox_mouse_state: MouseStateHandle,
@@ -244,14 +256,18 @@ impl CustomEndpointModal {
         let mut model_rows = Vec::new();
         if let Some(ep) = endpoint {
             for model in &ep.models {
-                model_rows.push(Self::create_model_row(
+                let mut row = Self::create_model_row(
                     Some(&model.name),
                     model.alias.as_deref(),
                     Some(model.config_key.clone()),
                     font_family,
                     &text_colors,
                     ctx,
-                ));
+                );
+                row.reasoning_levels = model.reasoning_levels.clone();
+                row.default_reasoning_level = model.default_reasoning_level.clone();
+                row.context_window = model.context_window;
+                model_rows.push(row);
             }
         }
         if model_rows.is_empty() {
@@ -369,6 +385,9 @@ impl CustomEndpointModal {
             alias_editor,
             remove_mouse_state: Default::default(),
             config_key,
+            reasoning_levels: Vec::new(),
+            default_reasoning_level: None,
+            context_window: None,
         }
     }
 
@@ -502,20 +521,34 @@ impl CustomEndpointModal {
         let url = self.endpoint_url_editor.as_ref(ctx).buffer_text(ctx);
         let api_key = self.api_key_editor.as_ref(ctx).buffer_text(ctx);
         let schema = self.selected_schema(ctx);
+        let mut model_metadata = HashMap::new();
         let models: Vec<(String, Option<String>, Option<String>)> = self
             .model_rows
             .iter()
-            .map(|row| {
+            .filter_map(|row| {
                 let name = row.name_editor.as_ref(ctx).buffer_text(ctx);
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
                 let alias = row.alias_editor.as_ref(ctx).buffer_text(ctx);
                 let alias_opt = if alias.trim().is_empty() {
                     None
                 } else {
                     Some(alias)
                 };
-                (name, alias_opt, row.config_key.clone())
+                if !row.reasoning_levels.is_empty() || row.context_window.is_some() {
+                    model_metadata.insert(
+                        trimmed.to_string(),
+                        CustomEndpointModelMetadata {
+                            reasoning_levels: row.reasoning_levels.clone(),
+                            default_reasoning_level: row.default_reasoning_level.clone(),
+                            context_window: row.context_window,
+                        },
+                    );
+                }
+                Some((name, alias_opt, row.config_key.clone()))
             })
-            .filter(|(name, _, _)| !name.trim().is_empty())
             .collect();
         if let Some(index) = self.editing_index {
             ctx.emit(CustomEndpointModalEvent::SaveEndpoint {
@@ -525,6 +558,7 @@ impl CustomEndpointModal {
                 api_key,
                 schema,
                 models,
+                model_metadata,
             });
         } else {
             ctx.emit(CustomEndpointModalEvent::AddEndpoint {
@@ -533,6 +567,7 @@ impl CustomEndpointModal {
                 api_key,
                 schema,
                 models,
+                model_metadata,
             });
         }
     }
@@ -627,7 +662,7 @@ impl CustomEndpointModal {
     #[cfg(feature = "direct_llm_backend")]
     fn handle_fetched_models(
         &mut self,
-        result: anyhow::Result<Vec<(String, Option<String>)>>,
+        result: anyhow::Result<Vec<crate::server::direct_backend::model_catalog::FetchedCustomModel>>,
         ctx: &mut ViewContext<Self>,
     ) {
         self.is_fetching_models = false;
@@ -673,11 +708,14 @@ impl CustomEndpointModal {
 
                 let items: Vec<FetchedModelItem> = models
                     .into_iter()
-                    .map(|(id, alias)| {
-                        let already_added = existing.contains(&id);
+                    .map(|m| {
+                        let already_added = existing.contains(&m.id);
                         FetchedModelItem {
-                            id,
-                            alias,
+                            id: m.id,
+                            alias: m.alias,
+                            reasoning_levels: m.reasoning_levels,
+                            default_reasoning_level: m.default_reasoning_level,
+                            context_window: m.context_window,
                             selected: already_added,
                             already_added,
                             checkbox_mouse_state: Default::default(),
@@ -779,16 +817,42 @@ impl CustomEndpointModal {
             .map(|item| item.id.clone())
             .collect();
 
+        let fetched_meta: HashMap<String, (Vec<String>, Option<String>, Option<u32>)> = picker
+            .items
+            .iter()
+            .map(|item| {
+                (
+                    item.id.clone(),
+                    (
+                        item.reasoning_levels.clone(),
+                        item.default_reasoning_level.clone(),
+                        item.context_window,
+                    ),
+                )
+            })
+            .collect();
+
         // Keep manually entered rows (not in fetched list) and still-selected existing rows
-        // so custom aliases and config_key UUIDs are preserved.
+        // so custom aliases and config_key UUIDs are preserved, while refreshing server metadata.
         let mut kept_existing_ids = std::collections::HashSet::new();
-        self.model_rows.retain(|row| {
+        self.model_rows.retain_mut(|row| {
             let name = row.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string();
             if name.is_empty() {
                 return false;
             }
             let keep = !fetched_ids.contains(&name) || selected_ids.contains(&name);
             if keep {
+                if let Some((levels, default_level, cw)) = fetched_meta.get(&name) {
+                    if !levels.is_empty() {
+                        row.reasoning_levels = levels.clone();
+                    }
+                    if default_level.is_some() {
+                        row.default_reasoning_level = default_level.clone();
+                    }
+                    if cw.is_some() {
+                        row.context_window = *cw;
+                    }
+                }
                 kept_existing_ids.insert(name);
             }
             keep
@@ -798,7 +862,7 @@ impl CustomEndpointModal {
         let text_colors = crate::settings_view::editor_text_colors(Appearance::as_ref(ctx));
         for item in picker.items {
             if item.selected && kept_existing_ids.insert(item.id.clone()) {
-                let row = Self::create_model_row(
+                let mut row = Self::create_model_row(
                     Some(item.id.as_str()),
                     item.alias.as_deref(),
                     None,
@@ -806,6 +870,9 @@ impl CustomEndpointModal {
                     &text_colors,
                     ctx,
                 );
+                row.reasoning_levels = item.reasoning_levels;
+                row.default_reasoning_level = item.default_reasoning_level;
+                row.context_window = item.context_window;
                 let name_editor = row.name_editor.clone();
                 ctx.subscribe_to_view(&name_editor, |me, editor, event, ctx| {
                     me.handle_model_editor_event(&editor, event, ctx);
@@ -951,6 +1018,15 @@ impl CustomEndpointModal {
                     let mut parts = Vec::new();
                     if item.alias.is_some() {
                         parts.push(format!("({})", item.id));
+                    }
+                    if !item.reasoning_levels.is_empty() {
+                        let levels_str = item
+                            .reasoning_levels
+                            .iter()
+                            .map(|l| crate::ai::llms::format_reasoning_level_short(l))
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        parts.push(format!("思考:{levels_str}"));
                     }
                     if item.already_added && item.selected {
                         parts.push("[已启用]".to_string());
