@@ -135,8 +135,7 @@ Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\{#MyAppName}Wind
 Name: addToPath; Description: "Add Warp to PATH"
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{userappdata}\warp\{#MyAppName}"
-Type: filesandordirs; Name: "{localappdata}\warp\{#MyAppName}"
+; warp-cn-lite: preserve user config/data across uninstall/reinstall upgrades.
 Type: filesandordirs; Name: "{app}\bin"
 
 [Icons]

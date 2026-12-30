@@ -2,8 +2,11 @@ name: Build Windows App (unsigned)
 
 # Windows-only CI for libo0118/warp-cn-lite:
 # 1) workflow_dispatch: on-demand build (channel=oss, profile=release/debug)
-# 2) push tags v*: builds oss/release InnoSetup installer (WarpOssSetup.exe)
-#    and publishes it directly to GitHub Releases with SHA256 checksum.
+# 2) push tags v*: builds BOTH:
+#    - WarpOssSetup.exe (Inno Setup installer; preserves user data on upgrade/uninstall)
+#    - WarpOss-x64-portable.zip (true portable build; includes `portable` marker, NO `data/` dir
+#      so extracting a newer zip over an existing folder NEVER overwrites user data)
+#    and publishes both + SHA256 checksums to GitHub Releases.
 
 on:
   workflow_dispatch:
@@ -81,7 +84,7 @@ jobs:
         shell: pwsh
         run: cargo install --locked cargo-about@0.8.4
 
-      - name: Build & bundle
+      - name: Build & bundle installer
         id: bundle
         shell: pwsh
         run: |
@@ -106,37 +109,129 @@ jobs:
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_PROFILE: ${{ inputs.profile }}
 
-      - name: Locate installer & compute SHA256
+      - name: Package true-portable ZIP & compute SHA256
         id: paths
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $channel = if ($env:INPUT_CHANNEL) { $env:INPUT_CHANNEL } else { 'oss' }
+          $buildProfile = if ($env:INPUT_PROFILE) { $env:INPUT_PROFILE } else { 'release' }
+
+          # 1. Locate Inno Setup installer
           $installer = "${{ steps.bundle.outputs.installer_path }}"
           if (-not $installer -or -not (Test-Path $installer)) {
             $found = Get-ChildItem -Path "script\windows\Output" -Filter "*Setup*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $found) { Write-Error "Installer not found"; exit 1 }
             $installer = $found.FullName
           }
-          $shaFile = "$installer.sha256"
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $installer).Hash.ToLowerInvariant()
-          $leaf = Split-Path $installer -Leaf
-          "$hash  $leaf" | Out-File -FilePath $shaFile -Encoding ascii -NoNewline
-          Write-Output "installer=$installer"
-          Write-Output "sha256=$shaFile"
-          "installer=$installer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "sha256=$shaFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Upload installer artifact
+          # 2. Resolve profile output directory and app/binary names matching bundle.ps1
+          $cargoProfileDir = if ($buildProfile -eq 'debug') {
+            'debug'
+          } elseif ($channel -eq 'local' -or $channel -eq 'dev') {
+            'rltoda'
+          } else {
+            'rlto'
+          }
+          $appName = switch ($channel) {
+            'local' { 'WarpLocal' }
+            'dev'   { 'WarpDev' }
+            default { 'WarpOss' }
+          }
+          $exeName = switch ($channel) {
+            'local' { 'warp.exe' }
+            'dev'   { 'dev.exe' }
+            default { 'warp-oss.exe' }
+          }
+
+          $targetOut = Join-Path $PWD.Path "target\x86_64-pc-windows-msvc\$cargoProfileDir"
+          $exePath = Join-Path $targetOut $exeName
+          $resourcesSrc = Join-Path $targetOut "resources"
+          $assetsDir = Join-Path $PWD.Path "app\assets\windows\x64"
+          $iconSrc = Join-Path $PWD.Path "app\channels\$channel\icon\no-padding\icon.ico"
+          $pwshSrc = Join-Path $PWD.Path "app\assets\bundled\bootstrap\pwsh.ps1"
+
+          foreach ($req in @($exePath, $resourcesSrc, $iconSrc, $pwshSrc)) {
+            if (-not (Test-Path $req)) {
+              Write-Error "Missing required portable payload: $req"
+              exit 1
+            }
+          }
+
+          # 3. Assemble portable directory (intentionally WITHOUT `data/` so extracting a newer
+          #    zip over an existing folder NEVER overwrites user config/history/credentials!)
+          $outDir = Join-Path $PWD.Path "script\windows\Output"
+          $stageDir = Join-Path $outDir "$appName-x64-portable-stage"
+          if (Test-Path $stageDir) { Remove-Item -Path $stageDir -Recurse -Force }
+          New-Item -ItemType Directory -Path (Join-Path $stageDir "x64") -Force | Out-Null
+
+          Copy-Item -Path $exePath -Destination $stageDir -Force
+          Copy-Item -Path $iconSrc -Destination $stageDir -Force
+          Copy-Item -Path $pwshSrc -Destination $stageDir -Force
+          foreach ($dll in @('conpty.dll', 'dxcompiler.dll', 'dxil.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+            Copy-Item -Path (Join-Path $assetsDir $dll) -Destination $stageDir -Force
+          }
+          Copy-Item -Path (Join-Path $assetsDir "OpenConsole.exe") -Destination (Join-Path $stageDir "x64") -Force
+          Copy-Item -Path $resourcesSrc -Destination (Join-Path $stageDir "resources") -Recurse -Force
+
+          # Empty marker file that triggers true portable mode (all user data stored under .\data\)
+          Set-Content -Path (Join-Path $stageDir "portable") -Value "Warp true portable mode marker. User data is stored in .\data\ (never overwritten on upgrade)." -Encoding utf8
+
+          # Helpful Chinese portable README (YAML-safe indented array)
+          @(
+            "$appName 真绿色便携版使用说明"
+            "=============================="
+            ""
+            "1. 双击 $exeName 即可直接运行（免安装、不写注册表、不污染系统用户目录）。"
+            "2. 因同级存在 portable 标记文件，所有配置、中文语言设置、历史数据库、日志、本地 MCP 配置与加密凭据会自动保存在同级 data\ 目录下："
+            "   - data\config\   settings.toml / keybindings.yaml / user_preferences.json"
+            "   - data\state\    SQLite 历史库 / 日志 (logs\) / 本地加密凭据"
+            "   - data\data\     自定义主题 / Workflows"
+            "   - data\dot_warp\ .mcp.json / skills"
+            "   - data\cache\    缓存文件"
+            "3. 后期升级方法（绝不覆盖数据）："
+            "   直接将新版 $appName-x64-portable.zip 解压覆盖到当前目录即可。"
+            "   压缩包内不含 data\ 目录，原有配置、历史与凭据会完整保留。"
+            "4. 也可通过环境变量 WARP_PORTABLE_DIR 指定任意独立数据目录（优先级高于同级 data\）。"
+          ) -join "`r`n" | Set-Content -Path (Join-Path $stageDir "PORTABLE_README.txt") -Encoding utf8
+
+          $portableZip = Join-Path $outDir "$appName-x64-portable.zip"
+          if (Test-Path $portableZip) { Remove-Item -Path $portableZip -Force }
+          Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $portableZip -CompressionLevel Optimal
+          Remove-Item -Path $stageDir -Recurse -Force
+
+          # 4. Compute SHA256 for both installer and portable zip
+          $installerSha = "$installer.sha256"
+          $portableSha = "$portableZip.sha256"
+          foreach ($pair in @(@($installer, $installerSha), @($portableZip, $portableSha))) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $pair[0]).Hash.ToLowerInvariant()
+            $leaf = Split-Path $pair[0] -Leaf
+            "$hash  $leaf" | Out-File -FilePath $pair[1] -Encoding ascii -NoNewline
+          }
+
+          Write-Output "installer=$installer"
+          Write-Output "portable=$portableZip"
+          "installer=$installer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "installer_sha=$installerSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "portable=$portableZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "portable_sha=$portableSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+
+      - name: Upload installer & portable artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: warp-cn-lite-${{ inputs.channel || 'oss' }}-x86_64-${{ inputs.profile || 'release' }}-setup
+          name: warp-cn-lite-${{ inputs.channel || 'oss' }}-x86_64-${{ inputs.profile || 'release' }}
           path: |
             ${{ steps.paths.outputs.installer }}
-            ${{ steps.paths.outputs.sha256 }}
+            ${{ steps.paths.outputs.installer_sha }}
+            ${{ steps.paths.outputs.portable }}
+            ${{ steps.paths.outputs.portable_sha }}
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish installer to GitHub Release
+      - name: Publish installer & portable ZIP to GitHub Release
         if: github.ref_type == 'tag'
         shell: pwsh
         env:
@@ -144,14 +239,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
-          $installer = "${{ steps.paths.outputs.installer }}"
-          $shaFile = "${{ steps.paths.outputs.sha256 }}"
+          $assets = @(
+            "${{ steps.paths.outputs.installer }}",
+            "${{ steps.paths.outputs.installer_sha }}",
+            "${{ steps.paths.outputs.portable }}",
+            "${{ steps.paths.outputs.portable_sha }}"
+          )
           $rid = (gh api "/repos/$($env:GITHUB_REPOSITORY)/releases?per_page=100" `
                   | ConvertFrom-Json `
                   | Where-Object { $_.tag_name -eq $tag } `
                   | Select-Object -First 1).id
           if ($rid) {
-            foreach ($filePath in @($installer, $shaFile)) {
+            foreach ($filePath in $assets) {
               $base = Split-Path $filePath -Leaf
               $existing = gh api "/repos/$($env:GITHUB_REPOSITORY)/releases/$rid" | ConvertFrom-Json
               foreach ($a in $existing.assets) {
@@ -165,6 +264,6 @@ jobs:
               Write-Host "Uploaded $base to existing release $rid"
             }
           } else {
-            gh release create $tag $installer $shaFile --title $tag --generate-notes
+            gh release create $tag @assets --title $tag --generate-notes
             if ($LASTEXITCODE -ne 0) { Write-Error "gh release create failed (exit $LASTEXITCODE)"; exit 1 }
           }

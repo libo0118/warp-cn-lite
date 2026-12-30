@@ -22,6 +22,64 @@ use directories::BaseDirs;
 use crate::AppId;
 use crate::channel::{Channel, ChannelState};
 
+use std::sync::OnceLock;
+
+/// Environment variable that explicitly sets the portable data root directory.
+pub const WARP_PORTABLE_DIR_ENV: &str = "WARP_PORTABLE_DIR";
+
+/// Marker filenames next to the executable that activate true portable mode.
+const PORTABLE_MARKER_FILES: &[&str] = &["portable", "warp-portable"];
+
+/// Resolves the portable root directory from an optional env override and executable path.
+fn resolve_portable_root_dir(
+    env_override: Option<String>,
+    exe_path: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env_override {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+
+    let exe_dir = exe_path?.parent()?.to_path_buf();
+    if PORTABLE_MARKER_FILES
+        .iter()
+        .any(|marker| exe_dir.join(marker).exists())
+    {
+        return Some(exe_dir.join("data"));
+    }
+
+    None
+}
+
+/// Returns the root directory for true portable mode, if active.
+///
+/// Portable mode is active when:
+/// 1. `WARP_PORTABLE_DIR` is set to a non-empty path, OR
+/// 2. A `portable` (or `warp-portable`) marker file/directory exists beside the executable,
+///    in which case all data is stored under `<exe_dir>/data`.
+///
+/// Upgrades only overwrite files alongside the executable (never touching `<exe_dir>/data`),
+/// so user settings, credentials, SQLite history, themes, and MCP configs are preserved.
+pub fn portable_root_dir() -> Option<PathBuf> {
+    static PORTABLE_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PORTABLE_ROOT
+        .get_or_init(|| {
+            resolve_portable_root_dir(
+                std::env::var(WARP_PORTABLE_DIR_ENV).ok(),
+                std::env::current_exe().ok(),
+            )
+        })
+        .clone()
+}
+
+/// Returns `true` when Warp is running in true portable mode (no registry or user-profile writes).
+pub fn is_portable_mode() -> bool {
+    portable_root_dir().is_some()
+}
+
+
 /// The name of the directory in which to put non-global Warp-specific files.
 ///
 /// This should be used, for example, as the base directory under which
@@ -64,6 +122,9 @@ pub fn warp_home_config_dir_name() -> String {
 /// Warp-authored, user-facing config under a `.warp*` directory in the home directory instead of
 /// using the platform XDG/AppData project directories.
 pub fn warp_home_config_dir() -> Option<PathBuf> {
+    if let Some(root) = portable_root_dir() {
+        return Some(root.join("dot_warp"));
+    }
     dirs::home_dir().map(|home_dir| home_dir.join(warp_home_config_dir_name()))
 }
 
@@ -117,6 +178,9 @@ fn macos_config_dir_name_for(channel: Channel, data_profile: Option<&str>) -> St
 ///
 /// This is the appropriate home for things like custom themes and workflows.
 pub fn data_dir() -> PathBuf {
+    if let Some(root) = portable_root_dir() {
+        return root.join("data");
+    }
     cfg_if! {
         if #[cfg(target_os = "macos")] {
             // TODO(vorporeal): We should do something better than return a
@@ -153,6 +217,9 @@ fn gui_app_id() -> AppId {
 /// Returns the path to the directory where non-portable configuration files
 /// should be stored.
 pub fn config_local_dir() -> PathBuf {
+    if let Some(root) = portable_root_dir() {
+        return root.join("config");
+    }
     cfg_if! {
         if #[cfg(target_os = "macos")] {
             // TODO(vorporeal): We should do something better than return a
@@ -174,6 +241,9 @@ pub fn config_local_dir() -> PathBuf {
 /// GUI `.warp*` directory, so this fails closed instead of selecting a source
 /// profile implicitly.
 pub fn gui_config_local_dir() -> Option<PathBuf> {
+    if let Some(root) = portable_root_dir() {
+        return Some(root.join("config"));
+    }
     cfg_if! {
         if #[cfg(target_os = "macos")] {
             if ChannelState::data_profile().is_some() {
@@ -258,6 +328,9 @@ pub fn base_config_dir() -> PathBuf {
 /// contains durable but non-critical and non-portable data like what windows
 /// the user had open and cached state of known Warp Drive objects.
 pub fn state_dir() -> PathBuf {
+    if let Some(root) = portable_root_dir() {
+        return root.join("state");
+    }
     let Some(project_dirs) = project_dirs() else {
         return PathBuf::new();
     };
@@ -278,6 +351,10 @@ pub fn secure_state_dir() -> Option<PathBuf> {
     // Do not use the secure state directory in integration tests, which have a temporary home directory instead.
     if ChannelState::channel() == Channel::Integration {
         return None;
+    }
+
+    if let Some(root) = portable_root_dir() {
+        return Some(root.join("state"));
     }
 
     #[cfg(target_os = "macos")]
@@ -319,6 +396,9 @@ pub fn themes_dir() -> PathBuf {
 /// we don't want to fetch on every launch of the app but can be safely
 /// deleted by the OS.
 pub fn cache_dir() -> PathBuf {
+    if let Some(root) = portable_root_dir() {
+        return root.join("cache");
+    }
     let Some(project_dirs) = project_dirs() else {
         return PathBuf::new();
     };
@@ -479,3 +559,35 @@ pub fn bundled_resources_dir() -> Option<PathBuf> {
 #[cfg(all(test, feature = "local_fs"))]
 #[path = "paths_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod portable_mode_tests {
+    use super::*;
+
+    #[test]
+    fn env_override_takes_precedence() {
+        let resolved = resolve_portable_root_dir(
+            Some("/custom/portable/data".to_owned()),
+            Some(PathBuf::from("/app/warp-oss.exe")),
+        );
+        assert_eq!(resolved, Some(PathBuf::from("/custom/portable/data")));
+    }
+
+    #[test]
+    fn marker_file_next_to_exe_enables_portable_data_dir() {
+        let dir = std::env::temp_dir().join(format!("warp-portable-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_exe = dir.join("warp-oss.exe");
+        std::fs::write(&fake_exe, b"").unwrap();
+        // Without marker -> non-portable
+        assert_eq!(resolve_portable_root_dir(None, Some(fake_exe.clone())), None);
+        // With `portable` marker -> `<exe_dir>/data`
+        std::fs::write(dir.join("portable"), b"").unwrap();
+        assert_eq!(
+            resolve_portable_root_dir(None, Some(fake_exe)),
+            Some(dir.join("data"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

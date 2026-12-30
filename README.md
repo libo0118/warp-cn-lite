@@ -10,10 +10,18 @@
   * **免登录直进终端**：默认启用 `skip_firebase_anonymous_user` 并在启动与跳过路径加固，永不弹窗要求登录或创建 Firebase 匿名账号。
   * **设置页与 Cargo features 精简**：隐藏 `Account`、`BillingAndUsage`、`Teams`、`WarpDrive`、`Warpify`、`Referrals`、`SharedBlocks`、`CodeIndexing`、`CloudEnvironments`、`WarpCloudAgentAPIKeys`；保留 `Appearance`、`Features`（中文切换）、`Agents`（Direct LLM Base URL + API Keys + 本地 MCP）、`Code`（编辑器与 Review）、`Keybindings`、`Privacy`、`About`；关闭 75 项云端 Oz / 计费 / 共享 / 后台向量索引 / 第三方订阅 feature flags。
 
-## Windows 安装与 CI 构建
+## Windows 安装版 & 真绿色便携版（无损升级）
 
-* 前往 [Releases](https://github.com/libo0118/warp-cn-lite/releases) 下载 `WarpOssSetup.exe` 安装运行。
-* 或在 Actions 中手动触发 `Build Windows App (unsigned)`（`workflow_dispatch`），支持选择 `release`（ThinLTO）或 `debug` profile；推送 `v*` tag 自动构建并发布 Release。
+每次构建均同时产出两个版本（含 `.sha256` 校验文件），可前往 [Releases](https://github.com/libo0118/warp-cn-lite/releases) 下载：
+
+1. **安装版（`WarpOssSetup.exe`）**：标准 Windows 安装程序（带右键菜单/PATH 选项）；覆盖安装或卸载重装均**保留用户配置与历史数据**（已移除卸载删除用户数据目录行为）。
+2. **真绿色便携版（`WarpOss-x64-portable.zip`）**：
+   * 解压后双击 `warp-oss.exe` 即可运行，**零注册表写入、不污染 `%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%`**。
+   * 程序检测到同级存在 `portable` 标记文件（或环境变量 `WARP_PORTABLE_DIR`）时，自动将所有配置、历史数据库、本地加密凭据、日志、主题与 `.mcp.json` 存入同级 `data\` 目录（首次运行自动创建）。
+   * **无损升级**：压缩包内不含 `data\` 目录，后期升级只需将新版 ZIP 直接解压覆盖旧目录即可，**绝不覆盖任何个人数据**。
+   * 注：Windows 加密凭据使用系统 DPAPI 保护，在本机原 Windows 账号下升级/搬移目录完全保留；若拷贝到另一台电脑，只需重新填入一次 API Key 即可。
+
+也可在 GitHub Actions 中手动触发 `Build Windows App (unsigned)`（`workflow_dispatch`），或推送 `v*` tag 自动构建并同时发布双版本到 Release。
 
 ## 自备 API Key（Direct LLM）配置
 

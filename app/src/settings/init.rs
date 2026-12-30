@@ -302,8 +302,20 @@ fn init_platform_native_preferences() -> user_preferences::Model {
                 }
             }
         } else if #[cfg(target_os = "windows")] {
-            let app_id = warp_core::channel::ChannelState::app_id();
-            Box::new(user_preferences::registry_backed::RegistryBackedPreferences::new(app_id.application_name()))
+            if warp_core::paths::is_portable_mode() {
+                match user_preferences::file_backed::FileBackedUserPreferences::new(
+                    super::user_preferences_file_path(),
+                ) {
+                    Ok(prefs) => Box::new(prefs) as user_preferences::Model,
+                    Err(err) => {
+                        warp_errors::report_error!(anyhow::anyhow!(err));
+                        Box::<user_preferences::in_memory::InMemoryPreferences>::default()
+                    }
+                }
+            } else {
+                let app_id = warp_core::channel::ChannelState::app_id();
+                Box::new(user_preferences::registry_backed::RegistryBackedPreferences::new(app_id.application_name()))
+            }
         } else if #[cfg(target_os = "macos")] {
             Box::new(user_preferences::user_defaults::UserDefaultsPreferencesStorage::new(
                 warp_core::channel::ChannelState::data_domain_if_not_default()
