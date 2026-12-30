@@ -287,7 +287,7 @@ impl CustomEndpointModal {
             });
         }
         let remove_endpoint_button = ctx.add_typed_action_view(|_| {
-            ActionButton::new("Remove", DangerSecondaryTheme)
+            ActionButton::new("删除供应商", DangerSecondaryTheme)
                 .with_icon(Icon::Trash)
                 .on_click(|ctx| {
                     ctx.dispatch_typed_action(CustomEndpointModalAction::RemoveEndpoint);
@@ -677,7 +677,7 @@ impl CustomEndpointModal {
                         FetchedModelItem {
                             id,
                             alias,
-                            selected: false,
+                            selected: already_added,
                             already_added,
                             checkbox_mouse_state: Default::default(),
                         }
@@ -735,7 +735,6 @@ impl CustomEndpointModal {
     fn toggle_fetched_model(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         if let Some(picker) = &mut self.fetched_model_picker
             && let Some(item) = picker.items.get_mut(index)
-            && !item.already_added
         {
             item.selected = !item.selected;
             ctx.notify();
@@ -749,9 +748,7 @@ impl CustomEndpointModal {
         };
         if let Some(picker) = &mut self.fetched_model_picker {
             for idx in indices {
-                if let Some(item) = picker.items.get_mut(idx)
-                    && !item.already_added
-                {
+                if let Some(item) = picker.items.get_mut(idx) {
                     item.selected = true;
                 }
             }
@@ -772,41 +769,37 @@ impl CustomEndpointModal {
         let Some(picker) = self.fetched_model_picker.take() else {
             return;
         };
-        let chosen: Vec<(String, Option<String>)> = picker
+        let fetched_ids: std::collections::HashSet<String> =
+            picker.items.iter().map(|item| item.id.clone()).collect();
+        let selected_ids: std::collections::HashSet<String> = picker
             .items
-            .into_iter()
-            .filter(|item| item.selected && !item.already_added)
-            .map(|item| (item.id, item.alias))
-            .collect();
-        if chosen.is_empty() {
-            ctx.notify();
-            return;
-        }
-
-        let mut existing: std::collections::HashSet<String> = self
-            .model_rows
             .iter()
-            .map(|r| r.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string())
-            .filter(|s| !s.is_empty())
+            .filter(|item| item.selected)
+            .map(|item| item.id.clone())
             .collect();
 
-        // Remove empty placeholder rows before appending selected models.
-        self.model_rows.retain(|r| {
-            !r.name_editor
-                .as_ref(ctx)
-                .buffer_text(ctx)
-                .trim()
-                .is_empty()
+        // Keep manually entered rows (not in fetched list) and still-selected existing rows
+        // so custom aliases and config_key UUIDs are preserved.
+        let mut kept_existing_ids = std::collections::HashSet::new();
+        self.model_rows.retain(|row| {
+            let name = row.name_editor.as_ref(ctx).buffer_text(ctx).trim().to_string();
+            if name.is_empty() {
+                return false;
+            }
+            let keep = !fetched_ids.contains(&name) || selected_ids.contains(&name);
+            if keep {
+                kept_existing_ids.insert(name);
+            }
+            keep
         });
 
         let font_family = Appearance::as_ref(ctx).ui_font_family();
         let text_colors = crate::settings_view::editor_text_colors(Appearance::as_ref(ctx));
-        let mut added = 0usize;
-        for (id, alias) in chosen {
-            if existing.insert(id.clone()) {
+        for item in picker.items {
+            if item.selected && kept_existing_ids.insert(item.id.clone()) {
                 let row = Self::create_model_row(
-                    Some(id.as_str()),
-                    alias.as_deref(),
+                    Some(item.id.as_str()),
+                    item.alias.as_deref(),
                     None,
                     font_family,
                     &text_colors,
@@ -821,9 +814,9 @@ impl CustomEndpointModal {
                     me.handle_model_editor_event(&editor, event, ctx);
                 });
                 self.model_rows.push(row);
-                added += 1;
             }
         }
+        let enabled_total = self.model_rows.len();
         if self.model_rows.is_empty() {
             self.model_rows.push(Self::create_model_row(
                 None,
@@ -834,8 +827,10 @@ impl CustomEndpointModal {
                 ctx,
             ));
         }
-        self.fetch_models_status = Some((false, format!("已添加 {added} 个所选模型")));
-        self.scroll_state.scroll_to(Pixels::new(f32::MAX));
+        self.fetch_models_status = Some((
+            false,
+            format!("当前已勾选 {enabled_total} 个启用模型，记得点击右下角保存"),
+        ));
         ctx.notify();
     }
 
@@ -851,11 +846,7 @@ impl CustomEndpointModal {
         let muted_color = theme.nonactive_ui_text_color().into();
 
         let total_count = picker.items.len();
-        let selected_count = picker
-            .items
-            .iter()
-            .filter(|item| item.selected && !item.already_added)
-            .count();
+        let selected_count = picker.items.iter().filter(|item| item.selected).count();
         let filtered_indices = Self::filtered_fetched_model_indices(picker, app);
         let filtered_count = filtered_indices.len();
 
@@ -871,7 +862,7 @@ impl CustomEndpointModal {
         };
 
         let header = Text::new(
-            format!("选择要添加的模型（已选 {selected_count} / 共 {total_count}）"),
+            format!("勾选要启用的模型（已选 {selected_count} / 共 {total_count}）"),
             font_family,
             14.,
         )
@@ -945,23 +936,23 @@ impl CustomEndpointModal {
         } else {
             for idx in filtered_indices {
                 let item = &picker.items[idx];
-                let is_checked = item.selected || item.already_added;
-                let mut label_text = item.id.clone();
-                if let Some(ref alias) = item.alias {
-                    label_text.push_str(&format!("  ({alias})"));
-                }
-                if item.already_added {
-                    label_text.push_str("  [已添加]");
+                let mut label_text = if let Some(ref alias) = item.alias {
+                    format!("{alias}  ({id})", id = item.id)
+                } else {
+                    item.id.clone()
+                };
+                if item.already_added && item.selected {
+                    label_text.push_str("  [已启用]");
                 }
 
-                let mut cb_builder = appearance
+                let cb_builder = appearance
                     .ui_builder()
                     .checkbox(item.checkbox_mouse_state.clone(), Some(14.))
-                    .with_label(warpui::ui_components::text::Span::new(label_text, Default::default()))
-                    .check(is_checked);
-                if item.already_added {
-                    cb_builder = cb_builder.disabled();
-                }
+                    .with_label(warpui::ui_components::text::Span::new(
+                        label_text,
+                        Default::default(),
+                    ))
+                    .check(item.selected);
 
                 let checkbox_row = Container::new(
                     cb_builder
@@ -1020,14 +1011,11 @@ impl CustomEndpointModal {
             })
             .finish();
 
-        let mut confirm_builder = appearance
+        let confirm_builder = appearance
             .ui_builder()
             .button(ButtonVariant::Accent, picker.confirm_mouse_state.clone())
-            .with_text_label(format!("添加所选 ({selected_count})"))
+            .with_text_label(format!("确认选择 ({selected_count})"))
             .with_style(action_btn_style);
-        if selected_count == 0 {
-            confirm_builder = confirm_builder.disabled();
-        }
         let confirm_btn = confirm_builder
             .build()
             .on_click(move |ctx, _, _| {
@@ -1296,7 +1284,7 @@ impl View for CustomEndpointModal {
         );
         // Request/response protocol
         column.add_child(
-            Container::new(label("API schema"))
+            Container::new(label("接口协议"))
                 .with_margin_bottom(4.)
                 .finish(),
         );
@@ -1308,7 +1296,7 @@ impl View for CustomEndpointModal {
 
         // Endpoint name
         column.add_child(
-            Container::new(label("Endpoint name"))
+            Container::new(label("供应商名称"))
                 .with_margin_bottom(4.)
                 .finish(),
         );
@@ -1331,7 +1319,7 @@ impl View for CustomEndpointModal {
 
         // Endpoint URL
         column.add_child(
-            Container::new(label("Endpoint URL"))
+            Container::new(label("接口地址 (Base URL)"))
                 .with_margin_bottom(4.)
                 .finish(),
         );
@@ -1361,7 +1349,7 @@ impl View for CustomEndpointModal {
 
         // API key
         column.add_child(
-            Container::new(label("API key"))
+            Container::new(label("API 密钥"))
                 .with_margin_bottom(4.)
                 .finish(),
         );
@@ -1392,12 +1380,12 @@ impl View for CustomEndpointModal {
                 Flex::row()
                     .with_spacing(MODEL_ROW_SPACING)
                     .with_child(
-                        ConstrainedBox::new(label("Model name"))
+                        ConstrainedBox::new(label("模型 ID"))
                             .with_width(MODEL_INPUT_WIDTH)
                             .finish(),
                     )
                     .with_child(
-                        ConstrainedBox::new(label("Model alias (optional)"))
+                        ConstrainedBox::new(label("显示名称（可选，留空用模型 ID）"))
                             .with_width(MODEL_INPUT_WIDTH)
                             .finish(),
                     )
@@ -1486,7 +1474,7 @@ impl View for CustomEndpointModal {
                 ButtonVariant::Secondary,
                 self.add_model_button_mouse_state.clone(),
             )
-            .with_text_label("+ Add model".to_string())
+            .with_text_label("+ 手动添加".to_string())
             .with_style(UiComponentStyles {
                 font_size: Some(14.),
                 padding: Some(Coords::uniform(6.).left(8.).right(8.)),
@@ -1578,7 +1566,7 @@ impl View for CustomEndpointModal {
                     ButtonVariant::Secondary,
                     self.cancel_button_mouse_state.clone(),
                 )
-                .with_text_label("Cancel".to_string())
+                .with_text_label("取消".to_string())
                 .with_style(button_style)
                 .build()
                 .on_click(move |ctx, _, _| {
@@ -1591,9 +1579,9 @@ impl View for CustomEndpointModal {
             .ui_builder()
             .button(ButtonVariant::Accent, self.save_button_mouse_state.clone())
             .with_text_label(if is_editing {
-                "Save".to_string()
+                "保存供应商".to_string()
             } else {
-                "Add endpoint".to_string()
+                "添加供应商".to_string()
             })
             .with_style(button_style);
         if !is_valid {

@@ -341,42 +341,179 @@ pub(crate) async fn fetch_models_for_custom_endpoint(
         .build()
         .context("HTTP client init failed")?;
 
-    let try_parse = |body: &str| -> anyhow::Result<Vec<(String, Option<String>)>> {
-        if let Ok(parsed) = serde_json::from_str::<AnthropicModelsResponse>(body)
-            && !parsed.data.is_empty()
+    #[derive(Deserialize)]
+    struct CustomModelsEnvelope {
+        #[serde(default)]
+        data: Vec<CustomModelEntry>,
+        #[serde(default)]
+        models: Vec<OllamaTagEntry>,
+    }
+
+    #[derive(Deserialize)]
+    struct CustomModelEntry {
+        id: String,
+        #[serde(default)]
+        display_name: Option<String>,
+        #[serde(default)]
+        owned_by: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
+    }
+
+    fn format_vendor_label(raw: &str) -> Option<String> {
+        let trimmed = raw.trim().trim_matches(|c| c == '/' || c == ':' || c == '-');
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "system"
+                | "custom"
+                | "user"
+                | "default"
+                | "unknown"
+                | "library"
+                | "organization-owner"
+                | "magpie"
+        ) {
+            return None;
+        }
+        let nice = match lower.as_str() {
+            "qoder" => "Qoder".to_string(),
+            "workbuddy" => "Workbuddy".to_string(),
+            "workbuddyai" | "workbuddy-ai" | "workbuddy_ai" => "WorkbuddyAI".to_string(),
+            "openai" => "OpenAI".to_string(),
+            "anthropic" => "Anthropic".to_string(),
+            "deepseek" => "DeepSeek".to_string(),
+            "google" => "Google".to_string(),
+            "codex" => "Codex".to_string(),
+            "xai" => "xAI".to_string(),
+            "qwen" => "Qwen".to_string(),
+            "kimi" => "Kimi".to_string(),
+            "glm" | "zhipu" => "Zhipu".to_string(),
+            "minimax" => "MiniMax".to_string(),
+            "moonshot" => "Moonshot".to_string(),
+            "siliconflow" => "SiliconFlow".to_string(),
+            "openrouter" => "OpenRouter".to_string(),
+            "doubao" | "volcengine" => "Doubao".to_string(),
+            "xiaomi" => "Xiaomi".to_string(),
+            "meta" => "Meta".to_string(),
+            _ => {
+                // Preserve existing CamelCase (e.g. "WorkbuddyAI"), else capitalize first letter.
+                let has_upper = trimmed.chars().any(|c| c.is_ascii_uppercase());
+                if has_upper {
+                    trimmed.to_string()
+                } else {
+                    let mut chars = trimmed.chars();
+                    match chars.next() {
+                        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                        None => return None,
+                    }
+                }
+            }
+        };
+        Some(nice)
+    }
+
+    fn extract_vendor(
+        id: &str,
+        provider: Option<&str>,
+        owned_by: Option<&str>,
+    ) -> Option<String> {
+        if let Some((prefix, _)) = id.split_once('/')
+            && let Some(v) = format_vendor_label(prefix)
         {
-            let mut out: Vec<(String, Option<String>)> = parsed
+            return Some(v);
+        }
+        if let Some(p) = provider
+            && let Some(v) = format_vendor_label(p)
+        {
+            return Some(v);
+        }
+        if let Some(o) = owned_by
+            && let Some(v) = format_vendor_label(o)
+        {
+            return Some(v);
+        }
+        None
+    }
+
+    let try_parse = |body: &str| -> anyhow::Result<Vec<(String, Option<String>)>> {
+        let parsed: CustomModelsEnvelope = serde_json::from_str(body)
+            .map_err(|_| anyhow!("无法解析模型列表响应: {}", truncate(body, 180)))?;
+
+        if !parsed.data.is_empty() {
+            let mut entries: Vec<(String, Option<String>, Option<String>)> = parsed
                 .data
                 .into_iter()
-                .filter(|m| !m.id.trim().is_empty())
-                .map(|m| {
-                    let alias = m
+                .filter_map(|m| {
+                    let id = m.id.trim().to_string();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let dn = m
                         .display_name
                         .map(|d| d.trim().to_string())
-                        .filter(|d| !d.is_empty() && d != &m.id);
-                    (m.id.trim().to_string(), alias)
+                        .filter(|d| !d.is_empty());
+                    let vendor =
+                        extract_vendor(&id, m.provider.as_deref(), m.owned_by.as_deref());
+                    Some((id, dn, vendor))
                 })
                 .collect();
-            out.sort_by(|a, b| a.0.cmp(&b.0));
-            out.dedup_by(|a, b| a.0 == b.0);
-            return Ok(out);
-        }
-        if let Ok(parsed) = serde_json::from_str::<OpenAiModelsResponse>(body)
-            && !parsed.data.is_empty()
-        {
-            let mut out: Vec<(String, Option<String>)> = parsed
-                .data
+
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries.dedup_by(|a, b| a.0 == b.0);
+
+            // Count how many models share the same base display name (case-insensitive)
+            // so duplicates (e.g. GLM-5.4 from Qoder vs Workbuddy vs WorkbuddyAI)
+            // automatically get their upstream vendor appended.
+            let mut base_counts: HashMap<String, usize> = HashMap::new();
+            for (id, dn, _) in &entries {
+                let base = dn
+                    .as_deref()
+                    .unwrap_or_else(|| id.split_once('/').map(|(_, r)| r).unwrap_or(id.as_str()));
+                *base_counts.entry(base.to_ascii_lowercase()).or_insert(0) += 1;
+            }
+
+            let out = entries
                 .into_iter()
-                .filter(|m| !m.id.trim().is_empty())
-                .map(|m| (m.id.trim().to_string(), None))
+                .map(|(id, dn, vendor)| {
+                    let base = dn
+                        .as_deref()
+                        .unwrap_or_else(|| {
+                            id.split_once('/').map(|(_, r)| r).unwrap_or(id.as_str())
+                        });
+                    let is_dup = base_counts
+                        .get(&base.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(0)
+                        > 1;
+                    let has_slash_prefix = id.contains('/');
+
+                    let alias = match (dn.as_deref(), vendor.as_deref()) {
+                        (Some(name), Some(v))
+                            if (is_dup || has_slash_prefix)
+                                && !name.to_ascii_lowercase().contains(&v.to_ascii_lowercase()) =>
+                        {
+                            Some(format!("{name} {v}"))
+                        }
+                        (Some(name), _) if name != id => Some(name.to_string()),
+                        (None, Some(v))
+                            if is_dup
+                                && !base.to_ascii_lowercase().contains(&v.to_ascii_lowercase()) =>
+                        {
+                            Some(format!("{base} {v}"))
+                        }
+                        _ => None,
+                    };
+                    (id, alias)
+                })
                 .collect();
-            out.sort_by(|a, b| a.0.cmp(&b.0));
-            out.dedup_by(|a, b| a.0 == b.0);
             return Ok(out);
         }
-        if let Ok(parsed) = serde_json::from_str::<OllamaTagsResponse>(body)
-            && !parsed.models.is_empty()
-        {
+
+        if !parsed.models.is_empty() {
             let mut out: Vec<(String, Option<String>)> = parsed
                 .models
                 .into_iter()
@@ -387,6 +524,7 @@ pub(crate) async fn fetch_models_for_custom_endpoint(
             out.dedup_by(|a, b| a.0 == b.0);
             return Ok(out);
         }
+
         Err(anyhow!("无法解析模型列表响应: {}", truncate(body, 180)))
     };
 

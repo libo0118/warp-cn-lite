@@ -32,9 +32,10 @@
 ## 自备 API Key（Direct LLM）配置
 
 无需登录 Warp 账号：
-1. 打开右上角 **⚙ 设置 → 智能体 → Warp 智能体**：
-   * 既可填写标准 OpenAI 兼容（如 DeepSeek、OpenRouter、Ollama）/ Anthropic / Google Gemini 的 Base URL 与 API Key（**自动兼容是否带 `/v1` 后缀**，启动与修改配置时自动刷新 `/v1/models`）；
-   * 也可点击 **`+ Add custom model`（自定义推理端点）**，填完 Endpoint URL 和 API key 后直接点击弹窗内的 **「获取模型」** 按钮一键拉取 `/v1/models`（自动兼容 OpenAI / Anthropic / Ollama 及带不带 `/v1`），也可手动增删模型行，无需登录即可直接出现在 `/model` 选择器并直连调用。
+1. 打开右上角 **⚙ 设置 → 智能体 → Warp 智能体 → 模型供应商**：
+   * 点击 **`+ 添加供应商`** 可保存多个模型供应商（支持 OpenAI Chat Completions / OpenAI Responses / Anthropic Messages，Base URL 自动兼容是否带 `/v1` 后缀）；
+   * 在弹窗中点击 **「获取模型」** 一键拉取 `/v1/models` 并通过搜索与复选框勾选要启用的模型（再次点击支持预选并取消勾选；多上游网关同名模型自动附加如 `Qoder` / `Workbuddy` 提供商后缀）；
+   * `/model` 选择器仅展示你在各供应商下勾选启用的模型（不再一股脑全量堆入），跨供应商同名模型自动附加 `(供应商名)` 并在详情区标注来源与原始模型 ID。
 2. 本地 MCP 服务器可在 **设置 → 智能体 → MCP 服务器** 添加，或直接编辑便携目录 `data\dot_warp\.mcp.json`（标准 `mcpServers` JSON）。
 2. 界面语言切换位于 **设置 → 功能 / 通用**。
 

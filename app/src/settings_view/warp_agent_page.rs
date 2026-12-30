@@ -990,7 +990,14 @@ impl WarpAgentPageView {
 
         let custom_inference_controls_enabled = Self::can_use_custom_inference_controls(ctx);
         let custom_inference_add_button = ctx.add_typed_action_view(|_| {
-            ActionButton::new("+ Add custom model", SecondaryTheme)
+            ActionButton::new(
+                if cfg!(feature = "warp_platform") {
+                    "+ Add custom model"
+                } else {
+                    "+ 添加供应商"
+                },
+                SecondaryTheme,
+            )
                 .with_size(ButtonSize::Small)
                 .on_click(|ctx| {
                     ctx.dispatch_typed_action(WarpAgentPageAction::OpenAddCustomEndpointModal);
@@ -1008,7 +1015,11 @@ impl WarpAgentPageView {
 
         let custom_endpoint_modal_view = ctx.add_typed_action_view(|ctx| {
             Modal::new(
-                Some("Add custom endpoint".to_string()),
+                Some(if cfg!(feature = "warp_platform") {
+                    "Add custom endpoint".to_string()
+                } else {
+                    "添加模型供应商".to_string()
+                }),
                 custom_endpoint_modal_body.clone(),
                 ctx,
             )
@@ -1509,7 +1520,14 @@ impl WarpAgentPageView {
         (0..count)
             .map(|index| {
                 let button = ctx.add_typed_action_view(move |_| {
-                    ActionButton::new("Edit", SecondaryTheme)
+                    ActionButton::new(
+                        if cfg!(feature = "warp_platform") {
+                            "Edit"
+                        } else {
+                            "管理模型"
+                        },
+                        SecondaryTheme,
+                    )
                         .with_icon(Icon::Pencil)
                         .with_size(ButtonSize::Small)
                         .on_click(move |ctx| {
@@ -1550,8 +1568,14 @@ impl WarpAgentPageView {
             });
         self.pending_remove_custom_endpoint_index = None;
 
-        self.custom_endpoint_modal_state
-            .set_title(Some("Add custom endpoint".to_string()), ctx);
+        self.custom_endpoint_modal_state.set_title(
+            Some(if cfg!(feature = "warp_platform") {
+                "Add custom endpoint".to_string()
+            } else {
+                "添加模型供应商".to_string()
+            }),
+            ctx,
+        );
         self.custom_endpoint_modal_state.prefill(None, None, ctx);
         self.custom_endpoint_modal_state.open(ctx);
         ctx.emit(WarpAgentPageEvent::ShowModal);
@@ -1576,8 +1600,14 @@ impl WarpAgentPageView {
             });
         self.pending_remove_custom_endpoint_index = None;
 
-        self.custom_endpoint_modal_state
-            .set_title(Some("Edit custom endpoint".to_string()), ctx);
+        self.custom_endpoint_modal_state.set_title(
+            Some(if cfg!(feature = "warp_platform") {
+                "Edit custom endpoint".to_string()
+            } else {
+                "编辑模型供应商".to_string()
+            }),
+            ctx,
+        );
         self.custom_endpoint_modal_state
             .prefill(endpoint.as_ref(), Some(index), ctx);
         self.custom_endpoint_modal_state.open(ctx);
@@ -2354,7 +2384,12 @@ impl WarpAgentPageView {
 
         let page_view_handle = ctx.handle();
         categories.push(Category::with_header(
-            CategoryHeader::new("Custom Inference").with_trailing_element(
+            CategoryHeader::new(if cfg!(feature = "warp_platform") {
+                "Custom Inference"
+            } else {
+                "模型供应商"
+            })
+            .with_trailing_element(
                 move |view: &Self, _appearance, app| {
                     let workspaces = UserWorkspaces::as_ref(app);
                     let team_scope = workspaces.team_context(&page_view_handle, app);
@@ -2370,15 +2405,17 @@ impl WarpAgentPageView {
             vec![Box::new(ApiKeysWidget::new(ctx))],
         ));
 
-        categories.push(Category::new(
-            "AWS Bedrock",
-            vec![Box::new(AwsBedrockWidget::new(ctx))],
-        ));
+        if cfg!(feature = "warp_platform") {
+            categories.push(Category::new(
+                "AWS Bedrock",
+                vec![Box::new(AwsBedrockWidget::new(ctx))],
+            ));
 
-        categories.push(Category::new(
-            "Gemini Enterprise",
-            vec![Box::new(GeminiEnterpriseWidget::new(ctx))],
-        ));
+            categories.push(Category::new(
+                "Gemini Enterprise",
+                vec![Box::new(GeminiEnterpriseWidget::new(ctx))],
+            ));
+        }
 
         if FeatureFlag::CustomModelRouters.is_enabled() {
             #[allow(clippy::vec_init_then_push)]
@@ -5584,26 +5621,32 @@ impl ApiKeysWidget {
             lines.push(FormattedTextLine::Line(fragments));
         };
 
-        if show_provider_keys {
+        if !cfg!(feature = "warp_platform") {
             add_paragraph(vec![FormattedTextFragment::plain_text(
-                "Use your own API keys from model providers for Warp Agent. API keys are used to make requests to your chosen model provider. Using auto models or models you do not have available API keys for will consume Warp credits.",
+                "支持添加并保存多个模型供应商（OpenAI Chat Completions / OpenAI Responses / Anthropic Messages）。密钥仅保存在本机目录，只有各供应商下勾选启用的模型才会显示在 /model 选择器中。",
             )]);
-        }
+        } else {
+            if show_provider_keys {
+                add_paragraph(vec![FormattedTextFragment::plain_text(
+                    "Use your own API keys from model providers for Warp Agent. API keys are used to make requests to your chosen model provider. Using auto models or models you do not have available API keys for will consume Warp credits.",
+                )]);
+            }
 
-        if show_custom_endpoints {
-            add_paragraph(vec![FormattedTextFragment::plain_text(
-                "Add custom endpoints to use third-party models. Custom endpoints must support OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages.",
-            )]);
-        }
+            if show_custom_endpoints {
+                add_paragraph(vec![FormattedTextFragment::plain_text(
+                    "Add custom endpoints to use third-party models. Custom endpoints must support OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages.",
+                )]);
+            }
 
-        if show_provider_keys || show_custom_endpoints {
-            add_paragraph(vec![FormattedTextFragment::plain_text(
-                "API keys added here are stored only on this device, not on Warp's servers.",
-            )]);
-            add_paragraph(vec![FormattedTextFragment::hyperlink(
-                warp_i18n::t!("settings-ai-learn-more"),
-                CUSTOM_INFERENCE_LEARN_MORE_URL,
-            )]);
+            if show_provider_keys || show_custom_endpoints {
+                add_paragraph(vec![FormattedTextFragment::plain_text(
+                    "API keys added here are stored only on this device, not on Warp's servers.",
+                )]);
+                add_paragraph(vec![FormattedTextFragment::hyperlink(
+                    warp_i18n::t!("settings-ai-learn-more"),
+                    CUSTOM_INFERENCE_LEARN_MORE_URL,
+                )]);
+            }
         }
         let description = FormattedTextElement::new(
             FormattedText::new(lines),
@@ -5655,9 +5698,36 @@ impl ApiKeysWidget {
             .with_color(text_color.into())
             .finish();
 
+            let muted_color =
+                blended_colors::text_sub(appearance.theme(), appearance.theme().surface_1());
+            let clean_url = endpoint
+                .url
+                .trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/');
+            let enabled_count = endpoint
+                .models
+                .iter()
+                .filter(|m| !m.name.trim().is_empty())
+                .count();
+            let meta_line = Text::new_inline(
+                format!(
+                    "{}  ·  {}  ·  {} 个模型",
+                    endpoint.schema.display_name(),
+                    clean_url,
+                    enabled_count
+                ),
+                appearance.ui_font_family(),
+                12.,
+            )
+            .with_color(muted_color.into())
+            .finish();
+
             let left = Flex::column()
-                .with_spacing(8.)
+                .with_spacing(6.)
                 .with_child(endpoint_name)
+                .with_child(meta_line)
                 .with_child(chips)
                 .finish();
 
@@ -6005,8 +6075,8 @@ impl CustomInferenceVisibility {
         let member_byo_keys_allowed = workspaces.are_member_byo_keys_allowed(team_scope);
         let member_byo_endpoints_allowed = workspaces.are_member_byo_endpoints_allowed(team_scope);
 
-        // BYOK: shown even when BYO is off so the upgrade CTA can render.
-        let show_provider_keys = member_byo_keys_allowed;
+        // BYOK: in warp-cn-lite, all providers are unified under the multi-provider cards.
+        let show_provider_keys = cfg!(feature = "warp_platform") && member_byo_keys_allowed;
         let provider_keys_enabled = show_provider_keys && is_any_ai_enabled && is_byo_enabled;
 
         // BYOE (custom endpoints).
@@ -6084,36 +6154,36 @@ impl SettingsWidget for ApiKeysWidget {
             ));
         }
 
-        // Custom endpoints sub-label + list (only when flag on and endpoints non-empty)
+        // Multi-provider list (with clean empty-state card in unified mode)
         if show_custom_inference {
             let endpoints = ApiKeyManager::as_ref(app).custom_endpoints();
             if !endpoints.is_empty() {
-                column.add_child(
-                    Container::new(
-                        Text::new_inline(
-                            "Custom endpoints",
-                            appearance.ui_font_family(),
-                            CONTENT_FONT_SIZE,
+                if show_provider_keys {
+                    column.add_child(
+                        Container::new(
+                            Text::new_inline(
+                                "Custom endpoints",
+                                appearance.ui_font_family(),
+                                CONTENT_FONT_SIZE,
+                            )
+                            .with_color(
+                                styles::header_font_color(custom_inference_controls_enabled, app)
+                                    .into(),
+                            )
+                            .with_style(Properties::default().weight(Weight::Semibold))
+                            .finish(),
                         )
-                        .with_color(
-                            styles::header_font_color(custom_inference_controls_enabled, app)
-                                .into(),
-                        )
-                        .with_style(Properties::default().weight(Weight::Semibold))
+                        .with_margin_top(16.)
+                        .with_margin_bottom(8.)
                         .finish(),
-                    )
-                    .with_margin_top(16.)
-                    .with_margin_bottom(8.)
-                    .finish(),
-                );
+                    );
+                }
                 let endpoints_list = self.render_custom_endpoints_list(
                     view,
                     appearance,
                     custom_inference_controls_enabled,
                     app,
                 );
-                // When the provider-key rows are hidden, this list is the
-                // section's last child, so pad it from the next separator.
                 let endpoints_list = if show_provider_keys {
                     endpoints_list
                 } else {
@@ -6122,6 +6192,26 @@ impl SettingsWidget for ApiKeysWidget {
                         .finish()
                 };
                 column.add_child(endpoints_list);
+            } else if !cfg!(feature = "warp_platform") {
+                let theme = appearance.theme();
+                let muted = blended_colors::text_sub(theme, theme.surface_1());
+                column.add_child(
+                    Container::new(
+                        Text::new_inline(
+                            "尚未添加模型供应商，点击右上角「+ 添加供应商」即可配置并勾选要启用的模型。",
+                            appearance.ui_font_family(),
+                            CONTENT_FONT_SIZE,
+                        )
+                        .with_color(muted.into())
+                        .finish(),
+                    )
+                    .with_uniform_padding(16.)
+                    .with_background(internal_colors::fg_overlay_1(theme))
+                    .with_border(Border::all(1.).with_border_fill(internal_colors::fg_overlay_3(theme)))
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+                    .with_margin_bottom(16.)
+                    .finish(),
+                );
             }
         }
 

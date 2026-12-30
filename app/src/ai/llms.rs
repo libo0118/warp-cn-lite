@@ -1010,6 +1010,11 @@ impl LLMPreferences {
         available: &'a AvailableLLMs,
         app: &'a AppContext,
     ) -> &'a LLMInfo {
+        if !cfg!(feature = "warp_platform")
+            && let Some(first_custom) = self.custom_llm_choices(app).next()
+        {
+            return first_custom;
+        }
         available
             .usable_default_llm_info(app)
             .or_else(|| self.custom_llm_choices(app).next())
@@ -1106,15 +1111,17 @@ impl LLMPreferences {
         app: &'a AppContext,
     ) -> impl Iterator<Item = &'a LLMInfo> + use<'a> {
         let routers_enabled = FeatureFlag::CustomModelRouters.is_enabled();
+        let hide_server_choices =
+            !cfg!(feature = "warp_platform") && self.custom_llm_choices(app).len() > 0;
         UserWorkspaces::as_ref(app)
             .feature_model_choice_for_team_uid(team_uid)
             .agent_mode
             .choices
             .iter()
-            // Gate cloud/team routers behind the same flag as local routers so
-            // the entire custom-router feature is controlled by one flag.
             .filter(move |llm| {
-                routers_enabled || !custom_model_routers::is_cloud_custom_router_id(llm.id.as_str())
+                !hide_server_choices
+                    && (routers_enabled
+                        || !custom_model_routers::is_cloud_custom_router_id(llm.id.as_str()))
             })
             .chain(self.custom_llm_choices(app))
             .chain(self.custom_router_choices())
@@ -1141,15 +1148,18 @@ impl LLMPreferences {
     ) -> impl Iterator<Item = &'a LLMInfo> + use<'a, S> {
         // Don't show admin-disabled models in the dropdown
         let routers_enabled = FeatureFlag::CustomModelRouters.is_enabled();
+        let hide_server_choices =
+            !cfg!(feature = "warp_platform") && self.custom_llm_choices(app).len() > 0;
         UserWorkspaces::as_ref(app)
             .feature_model_choice_for_scope(scope)
             .coding
             .choices
             .iter()
-            .filter(|llm| !matches!(llm.disable_reason, Some(DisableReason::AdminDisabled)))
-            // Gate cloud/team routers behind the same flag as local routers.
             .filter(move |llm| {
-                routers_enabled || !custom_model_routers::is_cloud_custom_router_id(llm.id.as_str())
+                !hide_server_choices
+                    && !matches!(llm.disable_reason, Some(DisableReason::AdminDisabled))
+                    && (routers_enabled
+                        || !custom_model_routers::is_cloud_custom_router_id(llm.id.as_str()))
             })
             .chain(self.custom_llm_choices(app))
             .chain(self.custom_router_choices())
@@ -1161,11 +1171,15 @@ impl LLMPreferences {
         scope: &S,
         app: &'a AppContext,
     ) -> impl Iterator<Item = &'a LLMInfo> + use<'a, S> {
-        // Don't show admin-disabled models in the dropdown
+        let hide_server_choices =
+            !cfg!(feature = "warp_platform") && self.custom_llm_choices(app).len() > 0;
         self.get_cli_agent_available(scope.team_uid(), app)
             .choices
             .iter()
-            .filter(|llm| !matches!(llm.disable_reason, Some(DisableReason::AdminDisabled)))
+            .filter(move |llm| {
+                !hide_server_choices
+                    && !matches!(llm.disable_reason, Some(DisableReason::AdminDisabled))
+            })
             .chain(self.custom_llm_choices(app))
     }
 
@@ -2065,7 +2079,14 @@ impl LLMPreferences {
         // model list directly from the provider's `/v1/models` (or equivalent)
         // endpoint and bypass the upstream Warp catalog entirely. Falls back
         // to the original auth/public path on configuration miss or fetch error.
-        #[cfg(feature = "direct_llm_backend")]
+        #[cfg(all(feature = "direct_llm_backend", not(feature = "warp_platform")))]
+        {
+            // Multi-provider mode in warp-cn-lite: models are explicitly curated inside
+            // 「模型供应商」 cards rather than dumping all models from a legacy single key.
+            let _ = (scope, ctx);
+            return;
+        }
+        #[cfg(all(feature = "direct_llm_backend", feature = "warp_platform"))]
         {
             let team_uid = scope.team_uid();
             ctx.spawn(
@@ -2437,7 +2458,7 @@ fn get_new_agent_mode_choices(
 /// Endpoints with empty URL or API key, and models with empty name or config_key, are
 /// skipped — they shouldn't surface in the picker until the user finishes configuring them.
 fn build_custom_llm_infos(endpoints: &[CustomEndpoint]) -> Vec<LLMInfo> {
-    endpoints
+    let valid_pairs: Vec<(&CustomEndpoint, &CustomEndpointModel)> = endpoints
         .iter()
         .filter(|ep| !ep.url.trim().is_empty() && !ep.api_key.is_empty())
         .flat_map(|endpoint| {
@@ -2445,23 +2466,63 @@ fn build_custom_llm_infos(endpoints: &[CustomEndpoint]) -> Vec<LLMInfo> {
                 .models
                 .iter()
                 .filter(|m| !m.name.trim().is_empty() && !m.config_key.is_empty())
-                .map(move |model| custom_llm_info_from(endpoint, model))
+                .map(move |model| (endpoint, model))
+        })
+        .collect();
+
+    // Count duplicate display labels across all providers so models with the same
+    // name automatically append their provider name in `/model`.
+    let mut label_counts: HashMap<String, usize> = HashMap::new();
+    for (_, model) in &valid_pairs {
+        *label_counts
+            .entry(model.display_label().trim().to_ascii_lowercase())
+            .or_insert(0) += 1;
+    }
+
+    valid_pairs
+        .into_iter()
+        .map(|(endpoint, model)| {
+            let base_label = model.display_label().trim().to_owned();
+            let is_dup = label_counts
+                .get(&base_label.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            let ep_name = endpoint.name.trim();
+            let display_label = if is_dup
+                && !ep_name.is_empty()
+                && !base_label
+                    .to_ascii_lowercase()
+                    .contains(&ep_name.to_ascii_lowercase())
+            {
+                format!("{base_label} ({ep_name})")
+            } else {
+                base_label
+            };
+            custom_llm_info_from(endpoint, model, display_label)
         })
         .collect()
 }
 
-fn custom_llm_info_from(endpoint: &CustomEndpoint, model: &CustomEndpointModel) -> LLMInfo {
-    let label = model.display_label().to_owned();
+fn custom_llm_info_from(
+    endpoint: &CustomEndpoint,
+    model: &CustomEndpointModel,
+    display_label: String,
+) -> LLMInfo {
     LLMInfo {
-        display_name: label.clone(),
-        base_model_name: label,
+        display_name: display_label.clone(),
+        base_model_name: display_label,
         id: model.config_key.clone().into(),
         reasoning_level: None,
         usage_metadata: LLMUsageMetadata {
             request_multiplier: 1,
             credit_multiplier: None,
         },
-        description: Some(format!("Custom · {}", endpoint.name)),
+        description: Some(format!(
+            "供应商: {} · 模型 ID: {}",
+            endpoint.name.trim(),
+            model.name.trim()
+        )),
         disable_reason: None,
         vision_supported: true,
         spec: None,
